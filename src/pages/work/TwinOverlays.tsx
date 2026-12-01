@@ -7,6 +7,7 @@ import {
   getEntityAsset,
   type AssetTelemetry,
   type CameraPreset,
+  type FlyToTarget,
   type HealthStatus,
   type SceneObjectData,
   type TwinOverlayPrefs,
@@ -14,6 +15,7 @@ import {
   type WorkspaceMode,
   type ZoneDef,
 } from "../../lib/workTypes";
+import { buildCostmapCanvasTexture, type OccupancyCostmap } from "./navigation/costmap";
 import type { Runtime } from "./runtime";
 import type { RosBridgeClient } from "./rosBridge";
 import { BASE_ORTHO_SPAN, BASE_PERSP_FOV } from "./lodCompute";
@@ -91,6 +93,7 @@ export function StudioEnvironment({
 export function TwinCameraController({
   preset,
   presetSeq,
+  flyToTarget,
   followId,
   followEnabled,
   runtime,
@@ -98,6 +101,7 @@ export function TwinCameraController({
 }: {
   preset: CameraPreset;
   presetSeq: number;
+  flyToTarget?: FlyToTarget | null;
   followId: string | null;
   followEnabled: boolean;
   runtime: Runtime;
@@ -139,6 +143,30 @@ export function TwinCameraController({
       animTarget.current = targetV;
     }
   }, [preset, presetSeq, camera]);
+
+  // Smooth double-click fly-to framing
+  useEffect(() => {
+    if (!flyToTarget || flyToTarget.seq === 0) return;
+    const targetV = new THREE.Vector3(...flyToTarget.pos);
+    const curTarget = controls ? controls.target : new THREE.Vector3(0, 1, 2);
+    const dir = camera.position.clone().sub(curTarget);
+    if (dir.lengthSq() < 1e-4) dir.set(1, 0.85, 1.2);
+    dir.normalize();
+    const frameDist = THREE.MathUtils.clamp(flyToTarget.radius * 2.5 + 1.8, 2.8, 24);
+
+    if ((camera as THREE.OrthographicCamera).isOrthographicCamera) {
+      const visH = 2 * frameDist * Math.tan(THREE.MathUtils.degToRad(BASE_PERSP_FOV) / 2);
+      animZoom.current = THREE.MathUtils.clamp(BASE_ORTHO_SPAN / visH, 0.15, 25);
+      animPos.current = targetV.clone().addScaledVector(dir, Math.max(frameDist, 32));
+      animTarget.current = targetV;
+    } else {
+      const nextPos = targetV.clone().addScaledVector(dir, frameDist);
+      nextPos.y = Math.max(1.25, nextPos.y);
+      animZoom.current = null;
+      animPos.current = nextPos;
+      animTarget.current = targetV;
+    }
+  }, [flyToTarget?.seq]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
     prevFollowPos.current = null;
@@ -566,8 +594,8 @@ function AssetTwinOverlay({
 
   return (
     <>
-      <group ref={haloRef} position={[initPos[0], 0.015, initPos[2]]}>
-        {overlays.statusHalos && (
+      {overlays.statusHalos && (
+        <group ref={haloRef} position={[initPos[0], 0.015, initPos[2]]}>
           <mesh rotation={[-Math.PI / 2, 0, 0]}>
             <ringGeometry args={[radius * 0.86, radius, 36]} />
             <meshBasicMaterial
@@ -578,15 +606,54 @@ function AssetTwinOverlay({
               side={THREE.DoubleSide}
             />
           </mesh>
-        )}
-      </group>
+          {overlays.safetyFootprints !== false &&
+            (telemetry.avoidanceState === "yielding" || telemetry.avoidanceState === "blocked") && (
+              <mesh rotation={[-Math.PI / 2, 0, 0]} position={[0, 0.004, 0]}>
+                <ringGeometry args={[radius * 1.15, radius * 1.32, 36]} />
+                <meshBasicMaterial
+                  color={telemetry.avoidanceState === "blocked" ? "#ef4444" : "#f59e0b"}
+                  transparent
+                  opacity={0.85}
+                  depthWrite={false}
+                  side={THREE.DoubleSide}
+                />
+              </mesh>
+            )}
+        </group>
+      )}
 
-      {overlays.floatingLabels && (
+      {!overlays.statusHalos &&
+        overlays.safetyFootprints !== false &&
+        (telemetry.avoidanceState === "yielding" || telemetry.avoidanceState === "blocked") && (
+          <group ref={haloRef} position={[initPos[0], 0.018, initPos[2]]}>
+            <mesh rotation={[-Math.PI / 2, 0, 0]}>
+              <ringGeometry args={[radius * 1.12, radius * 1.3, 36]} />
+              <meshBasicMaterial
+                color={telemetry.avoidanceState === "blocked" ? "#ef4444" : "#f59e0b"}
+                transparent
+                opacity={0.85}
+                depthWrite={false}
+                side={THREE.DoubleSide}
+              />
+            </mesh>
+          </group>
+        )}
+
+      {(overlays.floatingLabels ||
+        (overlays.safetyFootprints !== false &&
+          (telemetry.avoidanceState === "yielding" || telemetry.avoidanceState === "blocked"))) && (
         <group ref={labelRef} position={[initPos[0], initPos[1] + labelY, initPos[2]]}>
           <Html center distanceFactor={14} style={{ pointerEvents: "none" }}>
             <div className={`twin-3d-badge status-${telemetry.status}${selected ? " is-selected" : ""}`}>
-              <span className="twin-3d-name">{telemetry.label}</span>
-              <span className="twin-3d-metric">{metricText}</span>
+              <span className="twin-3d-name">
+                {telemetry.label}
+                {telemetry.avoidanceState === "blocked"
+                  ? " · HOLD"
+                  : telemetry.avoidanceState === "yielding"
+                    ? " · YIELD"
+                    : ""}
+              </span>
+              {overlays.floatingLabels && <span className="twin-3d-metric">{metricText}</span>}
             </div>
           </Html>
         </group>
@@ -602,6 +669,19 @@ function AssetTwinOverlay({
         />
       )}
 
+      {overlays.plannedPaths !== false && telemetry.plannedPath && telemetry.plannedPath.length >= 2 && (
+        <Line
+          points={telemetry.plannedPath}
+          color={selected ? "#38bdf8" : "#34d399"}
+          lineWidth={selected ? 2.4 : 1.5}
+          dashed
+          dashSize={0.35}
+          gapSize={0.2}
+          transparent
+          opacity={selected ? 0.95 : 0.65}
+        />
+      )}
+
       {overlays.pathTrails && telemetry.goal && (
         <mesh position={telemetry.goal} rotation={[-Math.PI / 2, 0, 0]}>
           <ringGeometry args={[0.14, 0.21, 20]} />
@@ -609,6 +689,30 @@ function AssetTwinOverlay({
         </mesh>
       )}
     </>
+  );
+}
+
+/** 2D Occupancy Costmap visualization projected onto the warehouse floor. */
+export function CostmapOverlay({ costmap }: { costmap: OccupancyCostmap }) {
+  const tex = useMemo(() => buildCostmapCanvasTexture(costmap), [costmap]);
+  useEffect(() => () => tex.dispose(), [tex]);
+
+  const width = costmap.cols * costmap.cellSize;
+  const depth = costmap.rows * costmap.cellSize;
+  const cx = (costmap.minX + costmap.maxX) * 0.5;
+  const cz = (costmap.minZ + costmap.maxZ) * 0.5;
+
+  return (
+    <mesh position={[cx, 0.011, cz]} rotation={[-Math.PI / 2, 0, 0]} receiveShadow={false}>
+      <planeGeometry args={[width, depth]} />
+      <meshBasicMaterial
+        map={tex}
+        transparent
+        depthWrite={false}
+        polygonOffset
+        polygonOffsetFactor={-2}
+      />
+    </mesh>
   );
 }
 
@@ -625,6 +729,7 @@ export function TwinOverlays({
   onSelectZone,
   overlays,
   runtime,
+  costmap,
 }: {
   workspaceMode: WorkspaceMode;
   objects: SceneObjectData[];
@@ -638,6 +743,7 @@ export function TwinOverlays({
   onSelectZone?: (zoneId: string) => void;
   overlays: TwinOverlayPrefs;
   runtime: Runtime;
+  costmap?: OccupancyCostmap | null;
 }) {
   const byId = useMemo(() => new Map(objects.map((o) => [o.id, o])), [objects]);
   const telemetryById = useMemo(() => new Map(telemetryList.map((t) => [t.id, t])), [telemetryList]);
@@ -649,6 +755,7 @@ export function TwinOverlays({
 
   return (
     <>
+      {overlays.costmap && costmap && <CostmapOverlay costmap={costmap} />}
       {showZones && (
         <ZoneHeatmapOverlay
           zones={zones}
@@ -690,10 +797,12 @@ export function RosLidarOverlay({
   rosClient,
   runtime,
   enabled,
+  selectedRobot = "AMR-1",
 }: {
   rosClient: RosBridgeClient;
   runtime: Runtime;
   enabled: boolean;
+  selectedRobot?: string;
 }) {
   const geom = useMemo(() => {
     const g = new THREE.BufferGeometry();
@@ -710,7 +819,7 @@ export function RosLidarOverlay({
       if (geom.drawRange.count !== 0) geom.setDrawRange(0, 0);
       return;
     }
-    const scan = rosClient.scans.get("AMR-1");
+    const scan = rosClient.scans.get(selectedRobot) ?? rosClient.scans.get("AMR-1");
     if (!scan || scan.ranges.length === 0) {
       if (geom.drawRange.count !== 0) geom.setDrawRange(0, 0);
       return;

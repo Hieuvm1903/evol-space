@@ -28,7 +28,8 @@ interface BatchProps {
   live: React.MutableRefObject<LiveDrag | null>;
   dirty: React.MutableRefObject<number>;
   perf: React.MutableRefObject<PerfCounters>;
-  onSelect: (id: string) => void;
+  onSelect: (id: string, additive?: boolean) => void;
+  onDoubleClickItem?: (id: string, point: [number, number, number]) => void;
 }
 
 function StaticBatch(props: BatchProps) {
@@ -60,6 +61,7 @@ function StaticBatchRenderer({
   dirty,
   perf,
   onSelect,
+  onDoubleClickItem,
   info,
 }: BatchProps & { info: AssetInfo }) {
   const cap = Math.max(1, items.length);
@@ -202,14 +204,21 @@ function StaticBatchRenderer({
     if (e.delta > 4) return;
     e.stopPropagation();
     const id = e.instanceId !== undefined ? ids.current[e.instanceId] : undefined;
-    if (id) onSelect(id);
+    if (id) onSelect(id, e.nativeEvent.shiftKey);
+  };
+
+  const dblPick = (ids: React.MutableRefObject<string[]>) => (e: ThreeEvent<MouseEvent>) => {
+    if (!onDoubleClickItem) return;
+    e.stopPropagation();
+    const id = e.instanceId !== undefined ? ids.current[e.instanceId] : undefined;
+    if (id) onDoubleClickItem(id, [e.point.x, e.point.y, e.point.z]);
   };
 
   return (
     <>
-      {lod0Meshes.map((p, i) => <primitive key={`l0-${i}`} object={p} onClick={pick(nearIds)} />)}
-      {lod1Meshes.map((p, i) => <primitive key={`l1-${i}`} object={p} onClick={pick(midIds)} />)}
-      {lod2Meshes.map((p, i) => <primitive key={`l2-${i}`} object={p} onClick={pick(farIds)} />)}
+      {lod0Meshes.map((p, i) => <primitive key={`l0-${i}`} object={p} onClick={pick(nearIds)} onDoubleClick={dblPick(nearIds)} />)}
+      {lod1Meshes.map((p, i) => <primitive key={`l1-${i}`} object={p} onClick={pick(midIds)} onDoubleClick={dblPick(midIds)} />)}
+      {lod2Meshes.map((p, i) => <primitive key={`l2-${i}`} object={p} onClick={pick(farIds)} onDoubleClick={dblPick(farIds)} />)}
     </>
   );
 }
@@ -223,7 +232,8 @@ interface Props {
   live: React.MutableRefObject<LiveDrag | null>;
   dirty: React.MutableRefObject<number>;
   perf: React.MutableRefObject<PerfCounters>;
-  onSelect: (id: string) => void;
+  onSelect: (id: string, additive?: boolean) => void;
+  onDoubleClickItem?: (id: string, point: [number, number, number]) => void;
 }
 
 export default function StaticBatches({
@@ -236,6 +246,7 @@ export default function StaticBatches({
   dirty,
   perf,
   onSelect,
+  onDoubleClickItem,
 }: Props) {
   const groups = useMemo(() => {
     const g = new Map<string, BatchItem[]>();
@@ -265,6 +276,7 @@ export default function StaticBatches({
             dirty={dirty}
             perf={perf}
             onSelect={onSelect}
+            onDoubleClickItem={onDoubleClickItem}
           />
         </Suspense>
       ))}

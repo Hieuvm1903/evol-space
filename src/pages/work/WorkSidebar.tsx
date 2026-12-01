@@ -88,8 +88,8 @@ interface Props {
   loggedIn: boolean; scenes: SceneSummary[]; currentSceneId: number | null;
   onNewScene: () => void; onOpenScene: (id: number) => void; onDeleteScene: (s: SceneSummary) => void;
   // hierarchy
-  objects: SceneObjectData[]; selectedId: string | null; staticIds: Set<string>;
-  onSelectObject: (id: string) => void; onDeleteObject: (id: string) => void;
+  objects: SceneObjectData[]; selectedId: string | null; selectedIds?: string[]; staticIds: Set<string>;
+  onSelectObject: (id: string, additive?: boolean) => void; onDeleteObject: (id: string) => void;
   onReparent: (id: string, parentId: string | null) => void;
   // view
   prefs: ViewPrefs; onPrefs: (patch: Partial<ViewPrefs>) => void; stats: PerfStats | null; backend: string;
@@ -696,13 +696,14 @@ function HierarchyTab(p: Props) {
     const expanded = q ? kids.length > 0 : open.has(id);
     const isStatic = p.staticIds.has(id);
     const isMatch = q ? matchedIds.has(id) : false;
+    const isMultiSelected = id !== p.selectedId && Boolean(p.selectedIds?.includes(id));
     return (
       <React.Fragment key={id}>
         <div
-          className={`work-tree-row${id === p.selectedId ? " active" : ""}${dropId === id ? " drop" : ""}${isMatch ? " match" : ""}`}
+          className={`work-tree-row${id === p.selectedId ? " active" : isMultiSelected ? " multi-active" : ""}${dropId === id ? " drop" : ""}${isMatch ? " match" : ""}`}
           style={{ paddingLeft: 6 + depth * 14 }}
           draggable
-          onClick={() => p.onSelectObject(id)}
+          onClick={(e) => p.onSelectObject(id, e.shiftKey)}
           onDragStart={(e) => { dragId.current = id; e.dataTransfer.setData(NODE_MIME, id); e.dataTransfer.effectAllowed = "move"; }}
           onDragOver={(e) => { if (e.dataTransfer.types.includes(NODE_MIME)) { e.preventDefault(); setDropId(id); } }}
           onDragLeave={() => setDropId((d) => (d === id ? null : d))}

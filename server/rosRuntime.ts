@@ -64,6 +64,10 @@ interface SimRobot {
   patrolSpeed: number;
   cruiseZ: number;
   goal: { x: number; y: number } | null;
+  path: [number, number][];
+  pathIdx: number;
+  avoidanceState: "clear" | "yielding" | "blocked";
+  yieldingTo: string | null;
   cmdVel: { vx: number; vy: number; vz: number; wz: number; expiresAt: number } | null;
   dwellTimer: number;
 }
@@ -162,12 +166,221 @@ function raycastLidar(ox: number, oy: number, yaw: number, obstacles: Box2D[], b
   return ranges;
 }
 
+interface RosGrid {
+  cellSize: number;
+  minX: number;
+  minY: number;
+  cols: number;
+  rows: number;
+  costs: Uint8Array;
+}
+
+function buildRosOccupancyGrid(obstacles: Box2D[]): RosGrid {
+  const cellSize = 0.25;
+  const minX = -12.0;
+  const maxX = 12.0;
+  const minY = -11.0;
+  const maxY = 5.0;
+  const cols = Math.ceil((maxX - minX) / cellSize);
+  const rows = Math.ceil((maxY - minY) / cellSize);
+  const total = cols * rows;
+  const costs = new Uint8Array(total);
+  const dist = new Float32Array(total);
+  dist.fill(99);
+
+  for (const b of obstacles) {
+    const c0 = Math.max(0, Math.floor((b.minX - minX) / cellSize));
+    const c1 = Math.min(cols - 1, Math.floor((b.maxX - minX) / cellSize));
+    const r0 = Math.max(0, Math.floor((b.minY - minY) / cellSize));
+    const r1 = Math.min(rows - 1, Math.floor((b.maxY - minY) / cellSize));
+    for (let r = r0; r <= r1; r++) {
+      for (let c = c0; c <= c1; c++) {
+        costs[r * cols + c] = 255;
+        dist[r * cols + c] = 0;
+      }
+    }
+  }
+
+  const ortho = cellSize;
+  const diag = cellSize * Math.SQRT2;
+  for (let r = 0; r < rows; r++) {
+    for (let c = 0; c < cols; c++) {
+      const idx = r * cols + c;
+      if (dist[idx] === 0) continue;
+      let d = dist[idx];
+      if (c > 0) d = Math.min(d, dist[idx - 1] + ortho);
+      if (r > 0) {
+        d = Math.min(d, dist[idx - cols] + ortho);
+        if (c > 0) d = Math.min(d, dist[idx - cols - 1] + diag);
+        if (c < cols - 1) d = Math.min(d, dist[idx - cols + 1] + diag);
+      }
+      dist[idx] = d;
+    }
+  }
+  for (let r = rows - 1; r >= 0; r--) {
+    for (let c = cols - 1; c >= 0; c--) {
+      const idx = r * cols + c;
+      if (dist[idx] === 0) continue;
+      let d = dist[idx];
+      if (c < cols - 1) d = Math.min(d, dist[idx + 1] + ortho);
+      if (r < rows - 1) {
+        d = Math.min(d, dist[idx + cols] + ortho);
+        if (c > 0) d = Math.min(d, dist[idx + cols - 1] + diag);
+        if (c < cols - 1) d = Math.min(d, dist[idx + cols + 1] + diag);
+      }
+      dist[idx] = d;
+    }
+  }
+
+  const lethal = 0.4;
+  const soft = 0.9;
+  for (let i = 0; i < total; i++) {
+    if (costs[i] === 255) continue;
+    if (dist[i] <= lethal) costs[i] = 254;
+    else if (dist[i] <= soft) costs[i] = Math.max(1, Math.round((1 - (dist[i] - lethal) / (soft - lethal)) * 200));
+  }
+  return { cellSize, minX, minY, cols, rows, costs };
+}
+
+function planRosPath(grid: RosGrid, sx: number, sy: number, gx: number, gy: number): [number, number][] {
+  const clampC = (x: number) => Math.max(0, Math.min(grid.cols - 1, Math.floor((x - grid.minX) / grid.cellSize)));
+  const clampR = (y: number) => Math.max(0, Math.min(grid.rows - 1, Math.floor((y - grid.minY) / grid.cellSize)));
+  const blocked = (c: number, r: number) => c < 0 || r < 0 || c >= grid.cols || r >= grid.rows || grid.costs[r * grid.cols + c] >= 254;
+  const los = (c0: number, r0: number, c1: number, r1: number) => {
+    const dc = c1 - c0;
+    const dr = r1 - r0;
+    const steps = Math.max(Math.abs(dc), Math.abs(dr)) * 2;
+    for (let i = 0; i <= steps; i++) {
+      const t = steps === 0 ? 0 : i / steps;
+      if (blocked(Math.round(c0 + dc * t), Math.round(r0 + dr * t))) return false;
+    }
+    return true;
+  };
+  const nearestFree = (c0: number, r0: number): [number, number] | null => {
+    if (!blocked(c0, r0)) return [c0, r0];
+    for (let rad = 1; rad <= 8; rad++) {
+      for (let dr = -rad; dr <= rad; dr++) {
+        for (let dc = -rad; dc <= rad; dc++) {
+          if (!blocked(c0 + dc, r0 + dr)) return [c0 + dc, r0 + dr];
+        }
+      }
+    }
+    return null;
+  };
+
+  const s = nearestFree(clampC(sx), clampR(sy));
+  const g = nearestFree(clampC(gx), clampR(gy));
+  if (!s || !g || los(s[0], s[1], g[0], g[1])) return [[gx, gy]];
+
+  const total = grid.cols * grid.rows;
+  const sIdx = s[1] * grid.cols + s[0];
+  const gIdx = g[1] * grid.cols + g[0];
+  const gScore = new Float32Array(total).fill(Infinity);
+  const fScore = new Float32Array(total);
+  const parent = new Int32Array(total).fill(-1);
+  const closed = new Uint8Array(total);
+  const heap = new Int32Array(total);
+  let heapLen = 0;
+
+  const push = (idx: number, f: number) => {
+    fScore[idx] = f;
+    let i = heapLen++;
+    heap[i] = idx;
+    while (i > 0) {
+      const p = (i - 1) >> 1;
+      if (fScore[heap[p]] <= fScore[heap[i]]) break;
+      const tmp = heap[p]; heap[p] = heap[i]; heap[i] = tmp; i = p;
+    }
+  };
+  const pop = () => {
+    const top = heap[0];
+    const last = heap[--heapLen];
+    if (heapLen > 0) {
+      heap[0] = last;
+      let i = 0;
+      while (true) {
+        const l = i * 2 + 1, r = l + 1;
+        let sm = i;
+        if (l < heapLen && fScore[heap[l]] < fScore[heap[sm]]) sm = l;
+        if (r < heapLen && fScore[heap[r]] < fScore[heap[sm]]) sm = r;
+        if (sm === i) break;
+        const tmp = heap[i]; heap[i] = heap[sm]; heap[sm] = tmp; i = sm;
+      }
+    }
+    return top;
+  };
+
+  gScore[sIdx] = 0;
+  push(sIdx, Math.hypot(g[0] - s[0], g[1] - s[1]));
+  const dirs: [number, number, number][] = [
+    [1, 0, 1], [-1, 0, 1], [0, 1, 1], [0, -1, 1],
+    [1, 1, Math.SQRT2], [1, -1, Math.SQRT2], [-1, 1, Math.SQRT2], [-1, -1, Math.SQRT2],
+  ];
+
+  let found = false;
+  let exp = 0;
+  while (heapLen > 0 && exp < 8000) {
+    const cur = pop();
+    if (cur === gIdx) { found = true; break; }
+    if (closed[cur]) continue;
+    closed[cur] = 1;
+    exp++;
+    const cc = cur % grid.cols;
+    const cr = (cur / grid.cols) | 0;
+    for (const [dc, dr, step] of dirs) {
+      const nc = cc + dc, nr = cr + dr;
+      if (blocked(nc, nr)) continue;
+      if (dc !== 0 && dr !== 0 && (blocked(cc + dc, cr) || blocked(cc, cr + dr))) continue;
+      const nIdx = nr * grid.cols + nc;
+      if (closed[nIdx]) continue;
+      const ng = gScore[cur] + step * (1 + (grid.costs[nIdx] / 255) * 4);
+      if (ng < gScore[nIdx]) {
+        gScore[nIdx] = ng;
+        parent[nIdx] = cur;
+        push(nIdx, ng + Math.hypot(g[0] - nc, g[1] - nr));
+      }
+    }
+  }
+  if (!found) return [[gx, gy]];
+
+  const raw: [number, number][] = [];
+  let t = gIdx;
+  while (t !== -1 && t !== sIdx) {
+    raw.push([t % grid.cols, (t / grid.cols) | 0]);
+    t = parent[t];
+  }
+  raw.push(s);
+  raw.reverse();
+
+  const smooth: [number, number][] = [raw[0]];
+  let anchor = 0;
+  while (anchor < raw.length - 1) {
+    let far = anchor + 1;
+    for (let p = raw.length - 1; p > anchor + 1; p--) {
+      if (los(raw[anchor][0], raw[anchor][1], raw[p][0], raw[p][1])) {
+        far = p;
+        break;
+      }
+    }
+    smooth.push(raw[far]);
+    anchor = far;
+  }
+
+  const out: [number, number][] = [];
+  for (let i = 1; i < smooth.length; i++) {
+    if (i === smooth.length - 1) out.push([gx, gy]);
+    else out.push([grid.minX + (smooth[i][0] + 0.5) * grid.cellSize, grid.minY + (smooth[i][1] + 0.5) * grid.cellSize]);
+  }
+  return out.length ? out : [[gx, gy]];
+}
+
 export class VirtualRosRuntime {
   private wss: WebSocketServer | null = null;
   private clients = new Set<ClientSession>();
   private robots = new Map<string, SimRobot>();
   private joints = new Map<string, SimJointDevice>();
   private obstacles = buildWarehouseObstacles();
+  private grid = buildRosOccupancyGrid(this.obstacles);
   private paused = false;
   private timer: NodeJS.Timeout | null = null;
   private tickCount = 0;
@@ -229,6 +442,10 @@ export class VirtualRosRuntime {
         patrolSpeed: 1.2,
         cruiseZ: 0,
         goal: null,
+        path: [],
+        pathIdx: 0,
+        avoidanceState: "clear",
+        yieldingTo: null,
         cmdVel: null,
         dwellTimer: 0,
       });
@@ -265,6 +482,10 @@ export class VirtualRosRuntime {
       patrolSpeed: 2.3,
       cruiseZ: 4.5,
       goal: null,
+      path: [],
+      pathIdx: 0,
+      avoidanceState: "clear",
+      yieldingTo: null,
       cmdVel: null,
       dwellTimer: 0,
     });
@@ -290,6 +511,10 @@ export class VirtualRosRuntime {
       patrolSpeed: 1.9,
       cruiseZ: 5.5,
       goal: null,
+      path: [],
+      pathIdx: 0,
+      avoidanceState: "clear",
+      yieldingTo: null,
       cmdVel: null,
       dwellTimer: 0,
     });
@@ -319,6 +544,10 @@ export class VirtualRosRuntime {
       patrolSpeed: 1.8,
       cruiseZ: 0,
       goal: null,
+      path: [],
+      pathIdx: 0,
+      avoidanceState: "clear",
+      yieldingTo: null,
       cmdVel: null,
       dwellTimer: 4.0,
     });
@@ -352,6 +581,9 @@ export class VirtualRosRuntime {
       { topic: "/amr_1/odom", type: "nav_msgs/msg/Odometry" },
       { topic: "/amr_2/odom", type: "nav_msgs/msg/Odometry" },
       { topic: "/amr_3/odom", type: "nav_msgs/msg/Odometry" },
+      { topic: "/amr_1/plan", type: "nav_msgs/msg/Path" },
+      { topic: "/amr_2/plan", type: "nav_msgs/msg/Path" },
+      { topic: "/amr_3/plan", type: "nav_msgs/msg/Path" },
       { topic: "/amr_1/scan", type: "sensor_msgs/msg/LaserScan" },
       { topic: "/amr_1/battery_state", type: "sensor_msgs/msg/BatteryState" },
       { topic: "/amr_2/battery_state", type: "sensor_msgs/msg/BatteryState" },
@@ -482,16 +714,18 @@ export class VirtualRosRuntime {
         const gx = Number(pose.position?.x);
         const gy = Number(pose.position?.y);
         if (Number.isFinite(gx) && Number.isFinite(gy) && r.mode !== "fault") {
-          r.goal = {
-            x: Math.max(-11.5, Math.min(11.5, gx)),
-            y: Math.max(-10.5, Math.min(4.5, gy)),
-          };
+          const clampedX = Math.max(-11.5, Math.min(11.5, gx));
+          const clampedY = Math.max(-10.5, Math.min(4.5, gy));
+          r.goal = { x: clampedX, y: clampedY };
+          r.path = r.kind === "amr" ? planRosPath(this.grid, r.x, r.y, clampedX, clampedY) : [[clampedX, clampedY]];
+          r.pathIdx = 0;
           r.cmdVel = null;
           r.mode = "goal";
+          this.publishRobotPlan(r, nowStamp());
           this.emitRosout(
             20,
             "/sim_fleet_controller",
-            `${r.id} received NavGoal -> (${r.goal.x.toFixed(2)}, ${r.goal.y.toFixed(2)})`,
+            `${r.id} planned ${r.path.length}-pt NavPath -> (${clampedX.toFixed(2)}, ${clampedY.toFixed(2)})`,
           );
         }
         return;
@@ -739,10 +973,11 @@ export class VirtualRosRuntime {
       }
     }
 
-    // Publish battery & diagnostics at 2 Hz
+    // Publish battery, /plan, & diagnostics at 2 Hz
     if (this.tickCount % 10 === 0) {
       for (const r of this.robots.values()) {
         if (r.kind === "amr") {
+          this.publishRobotPlan(r, stamp);
           this.broadcast(`${r.ns}/battery_state`, {
             header: { stamp, frame_id: `${r.id}/base_link` },
             voltage: Number((23.2 + (r.battery / 100) * 5.2).toFixed(2)),
@@ -755,35 +990,103 @@ export class VirtualRosRuntime {
       this.broadcast("/fleet/diagnostics", {
         header: { stamp, frame_id: "map" },
         status: Array.from(this.robots.values()).map((r) => ({
-          level: r.mode === "fault" ? 2 : r.battery < 20 || r.temperatureC > 72 ? 1 : 0,
+          level:
+            r.mode === "fault"
+              ? 2
+              : r.battery < 20 || r.temperatureC > 72 || r.avoidanceState === "blocked"
+                ? 1
+                : 0,
           name: r.id,
           message:
             r.faultReason ??
-            (r.mode === "teleop"
-              ? "ROS cmd_vel teleop"
-              : r.mode === "goal"
-                ? "Nav2 goal active"
-                : "Autonomous patrol"),
+            (r.avoidanceState === "blocked"
+              ? `Holding · yielding to ${r.yieldingTo ?? "AMR"}`
+              : r.avoidanceState === "yielding"
+                ? `Yielding → ${r.yieldingTo ?? "AMR"}`
+                : r.mode === "teleop"
+                  ? "ROS cmd_vel teleop"
+                  : r.mode === "goal"
+                    ? "Nav2 A* goal active"
+                    : "Autonomous patrol"),
           hardware_id: r.ns,
           values: [
             { key: "mode", value: r.mode },
             { key: "battery_pct", value: r.battery.toFixed(1) },
             { key: "temperature_c", value: r.temperatureC.toFixed(1) },
             { key: "speed_mps", value: Math.hypot(r.vx, r.vy, r.vz).toFixed(2) },
+            { key: "avoidance", value: r.avoidanceState },
+            ...(r.yieldingTo ? [{ key: "yielding_to", value: r.yieldingTo }] : []),
           ],
         })),
       });
     }
   }
 
+  private publishRobotPlan(r: SimRobot, stamp: RosStamp) {
+    if (r.kind !== "amr") return;
+    const pts: [number, number][] = [[r.x, r.y]];
+    if (r.path.length > 0 && r.pathIdx < r.path.length) {
+      for (let i = r.pathIdx; i < r.path.length; i++) pts.push(r.path[i]);
+    } else if (r.mode === "goal" && r.goal) {
+      pts.push([r.goal.x, r.goal.y]);
+    } else if (r.patrol.length > 0) {
+      pts.push(r.patrol[r.patrolIdx % r.patrol.length]);
+    }
+    this.broadcast(`${r.ns}/plan`, {
+      header: { stamp, frame_id: "map" },
+      poses: pts.map(([px, py]) => ({
+        header: { stamp, frame_id: "map" },
+        pose: {
+          position: { x: Number(px.toFixed(3)), y: Number(py.toFixed(3)), z: 0 },
+          orientation: yawToQuat(r.yaw),
+        },
+      })),
+    });
+  }
+
   private stepRobots(dt: number, now: number) {
+    const amrs = Array.from(this.robots.values()).filter((x) => x.kind === "amr");
+
     for (const r of this.robots.values()) {
+      r.avoidanceState = "clear";
+      r.yieldingTo = null;
+
       if (r.mode === "fault") {
         r.vx = 0;
         r.vy = 0;
         r.vz = 0;
         r.wz = 0;
         continue;
+      }
+
+      // Compute pairwise AMR collision avoidance scale
+      let avoidanceScale = 1;
+      if (r.kind === "amr" && r.mode !== "teleop") {
+        const fx = Math.cos(r.yaw);
+        const fy = Math.sin(r.yaw);
+        for (const other of amrs) {
+          if (other.id === r.id) continue;
+          const dx = other.x - r.x;
+          const dy = other.y - r.y;
+          const d = Math.hypot(dx, dy);
+          if (d > 1.75 || d < 1e-4) continue;
+          const fwdDot = (fx * dx + fy * dy) / d;
+          if (fwdDot < 0.25) continue;
+          const otherMoving = other.mode !== "fault" && (other.vx > 0.05 || Boolean(other.goal));
+          const rYields = !otherMoving || r.id.localeCompare(other.id) > 0;
+          if (!rYields && d > 1.0) continue;
+          if (d < 0.92) {
+            avoidanceScale = 0;
+            r.avoidanceState = "blocked";
+            r.yieldingTo = other.id;
+          } else {
+            avoidanceScale = Math.min(avoidanceScale, 0.35);
+            if (r.avoidanceState !== "blocked") {
+              r.avoidanceState = "yielding";
+              r.yieldingTo = other.id;
+            }
+          }
+        }
       }
 
       if (r.mode === "teleop") {
@@ -806,10 +1109,14 @@ export class VirtualRosRuntime {
           r.wz = wz;
         }
       } else {
-        // Goal navigation or autonomous patrol
+        // Goal navigation (A* path) or autonomous patrol
         let target: [number, number] | null = null;
         if (r.mode === "goal" && r.goal) {
-          target = [r.goal.x, r.goal.y];
+          if (r.path.length > 0 && r.pathIdx < r.path.length) {
+            target = r.path[r.pathIdx];
+          } else {
+            target = [r.goal.x, r.goal.y];
+          }
         } else if (r.patrol.length > 0) {
           if (r.dwellTimer > 0) {
             r.dwellTimer = Math.max(0, r.dwellTimer - dt);
@@ -818,22 +1125,38 @@ export class VirtualRosRuntime {
             r.wz = 0;
             continue;
           }
-          target = r.patrol[r.patrolIdx % r.patrol.length];
+          const patrolGoal = r.patrol[r.patrolIdx % r.patrol.length];
+          if (r.kind === "amr") {
+            if (r.path.length === 0) {
+              r.path = planRosPath(this.grid, r.x, r.y, patrolGoal[0], patrolGoal[1]);
+              r.pathIdx = 0;
+            }
+            target = r.path[r.pathIdx] ?? patrolGoal;
+          } else {
+            target = patrolGoal;
+          }
         }
 
         if (target) {
           const dx = target[0] - r.x;
           const dy = target[1] - r.y;
           const dist = Math.hypot(dx, dy);
-          if (dist < 0.14) {
-            if (r.mode === "goal") {
+          const isIntermediate = r.path.length > 0 && r.pathIdx < r.path.length - 1;
+          if (dist < (isIntermediate ? 0.2 : 0.14)) {
+            if (r.path.length > 0 && r.pathIdx + 1 < r.path.length) {
+              r.pathIdx++;
+            } else if (r.mode === "goal") {
               r.goal = null;
+              r.path = [];
+              r.pathIdx = 0;
               r.vx = 0;
               r.vy = 0;
               r.wz = 0;
               this.emitRosout(20, "/sim_fleet_controller", `${r.id} reached NavGoal`);
             } else {
               r.patrolIdx = (r.patrolIdx + 1) % r.patrol.length;
+              r.path = [];
+              r.pathIdx = 0;
               if (r.kind === "truck") r.dwellTimer = 3.5;
             }
           } else {
@@ -844,7 +1167,8 @@ export class VirtualRosRuntime {
             r.yaw = wrap(r.yaw + wz * dt);
             r.wz = wz;
 
-            const speed = Math.abs(err) < 0.5 ? Math.min(r.patrolSpeed, dist / dt) : r.patrolSpeed * 0.25;
+            const baseSpeed = Math.abs(err) < 0.5 ? Math.min(r.patrolSpeed, dist / dt) : r.patrolSpeed * 0.25;
+            const speed = baseSpeed * avoidanceScale;
             r.x += Math.cos(r.yaw) * speed * dt;
             r.y += Math.sin(r.yaw) * speed * dt;
             r.vx = speed;

@@ -189,6 +189,7 @@ export interface JointDef {
 export interface CanvasBridge {
   screenToFloor: (clientX: number, clientY: number) => Vec3 | null;
   centerOnFloor: () => Vec3 | null;
+  projectBoxSelect?: (rect: { left: number; top: number; right: number; bottom: number }) => string[];
 }
 
 /** Editor/view preferences (stored in localStorage, not in the scene). */
@@ -250,6 +251,47 @@ export interface TwinOverlayPrefs {
   zoneHeatmap: boolean;
   floatingLabels: boolean;
   followSelected: boolean;
+  costmap?: boolean;
+  plannedPaths?: boolean;
+  safetyFootprints?: boolean;
+}
+
+export type AvoidanceState = "clear" | "yielding" | "blocked";
+export type ClearanceStatus = "pass" | "tight" | "collision";
+export type AuthorToolMode = "select" | "box_select" | "measure";
+
+export interface MeasurementSegment {
+  id: string;
+  a: Vec3;
+  b: Vec3;
+  dist3d: number;
+  distXZ: number;
+  dx: number;
+  dy: number;
+  dz: number;
+  turningRadius: number;
+  minClearance: number;
+  status: ClearanceStatus;
+  tightestPt: Vec3;
+}
+
+export interface AutoAisleParams {
+  rows: number;
+  baysPerRow: number;
+  bayPitch: number;
+  aisleWidth: number;
+  doubleDeep: boolean;
+  crossAisleGap: number;
+  originX: number;
+  originZ: number;
+  populateTotes: boolean;
+  turningRadius: number;
+}
+
+export interface FlyToTarget {
+  pos: Vec3;
+  radius: number;
+  seq: number;
 }
 
 export interface AssetTelemetry {
@@ -271,6 +313,9 @@ export interface AssetTelemetry {
   history: { speed: number; temp: number; util: number }[];
   trail: Vec3[];
   goal: Vec3 | null;
+  plannedPath?: Vec3[];
+  avoidanceState?: AvoidanceState;
+  yieldingTo?: string | null;
 }
 
 export interface FacilityKpis {
@@ -358,6 +403,13 @@ export interface RosLaserScan {
   updatedAt: number;
 }
 
+export interface RosPlannedPath {
+  id: string;
+  ns: string;
+  points: Vec3[];
+  updatedAt: number;
+}
+
 export interface RosDiagnostic {
   id: string;
   level: number; // 0=OK, 1=WARN, 2=ERROR
@@ -366,6 +418,8 @@ export interface RosDiagnostic {
   batteryPct?: number;
   temperatureC?: number;
   speedMps?: number;
+  avoidance?: AvoidanceState;
+  yieldingTo?: string;
   updatedAt: number;
 }
 

@@ -398,6 +398,10 @@ export class TwinEngine {
         t.goal = null;
       }
 
+      t.avoidanceState = entity?.avoidanceState ?? "clear";
+      t.yieldingTo = entity?.yieldingTo ?? null;
+      t.plannedPath = runtime.getPlannedPathThree(o.id);
+
       const fault = this.faults.get(o.id);
       if (fault) {
         t.speedMps = 0;
@@ -425,6 +429,15 @@ export class TwinEngine {
 
           if (t.batteryPct <= 3 && active) {
             this.injectFault(o.id, "battery", runtime);
+          } else if (entity && (entity.blockedSec ?? 0) > 3.5 && active) {
+            t.status = "warning";
+            this.pushAlert(
+              o.id,
+              t.label,
+              "warning",
+              "Traffic Hold / Deadlock",
+              `Yielding to ${entity.yieldingTo ?? "traffic"} for ${entity.blockedSec?.toFixed(1)}s`,
+            );
           } else if (t.batteryPct < 18) {
             t.status = "warning";
             this.pushAlert(o.id, t.label, "warning", "Low Battery Reserve", `${t.batteryPct.toFixed(0)}% remaining`);
@@ -434,7 +447,12 @@ export class TwinEngine {
           } else {
             t.status = "nominal";
           }
-          t.currentTask = describeTask(entity, playing, paused);
+          t.currentTask =
+            entity?.avoidanceState === "blocked"
+              ? `Holding · yielding to ${entity.yieldingTo ?? "AMR"}`
+              : entity?.avoidanceState === "yielding"
+                ? `Yielding → ${entity.yieldingTo ?? "AMR"} · ${describeTask(entity, playing, paused)}`
+                : describeTask(entity, playing, paused);
         } else if (asset === "drone") {
           t.speedMps = active ? t.speedMps * 0.6 + speedMps * 0.4 : 0;
           const targetUtil = !active ? 6 : clamp((speedMps / 2.4) * 86, 42, 96);
@@ -537,10 +555,16 @@ export class TwinEngine {
         if (bat !== undefined) {
           t.batteryPct = bat;
         }
+        const rosPlan = ros.plannedPaths.get(o.label);
+        if (rosPlan && nowMs - rosPlan.updatedAt < 10000 && rosPlan.points.length > 0) {
+          t.plannedPath = rosPlan.points;
+        }
         if (diag && nowMs - diag.updatedAt < 6000) {
           if (diag.batteryPct !== undefined && bat === undefined) t.batteryPct = diag.batteryPct;
           if (diag.temperatureC !== undefined) t.temperatureC = diag.temperatureC;
           if (diag.speedMps !== undefined && !pose) t.speedMps = diag.speedMps;
+          if (diag.avoidance) t.avoidanceState = diag.avoidance;
+          if (diag.yieldingTo !== undefined) t.yieldingTo = diag.yieldingTo || null;
           if (diag.level >= 2) {
             t.status = "fault";
             t.faultReason = diag.message;

@@ -7,7 +7,9 @@ import {
   Crosshair,
   History,
   Layers,
+  Map as MapIcon,
   MapPin,
+  Navigation,
   Play,
   Route,
   Tag as TagIcon,
@@ -183,6 +185,22 @@ export function TwinControlsBar({
             title="Toggle robot path trails & goal targets"
           >
             <Route size={12} /> Trails
+          </button>
+          <button
+            type="button"
+            className={`twin-dock-btn${overlays.plannedPaths !== false ? " active" : ""}`}
+            onClick={() => onOverlays({ plannedPaths: overlays.plannedPaths === false })}
+            title="Toggle A* / Nav2 planned paths"
+          >
+            <Navigation size={12} /> Paths
+          </button>
+          <button
+            type="button"
+            className={`twin-dock-btn${overlays.costmap ? " active" : ""}`}
+            onClick={() => onOverlays({ costmap: !overlays.costmap })}
+            title="Toggle 2D navigation occupancy costmap"
+          >
+            <MapIcon size={12} /> Costmap
           </button>
           <button
             type="button"

@@ -979,3 +979,134 @@
   .work-inspector { top: 64px; max-height: calc(100% - 140px); }
   .twin-bottom-dock { width: calc(100% - 24px); }
 }
+
+/* ---------- Engineering Tools, Box-Select Marquee, Measurement & Auto-Aisle ---------- */
+.work-eng-strip {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 5px 10px;
+  border-radius: 11px !important;
+  flex-wrap: wrap;
+  pointer-events: auto;
+}
+.work-eng-label {
+  font-size: 0.72rem;
+  color: var(--evol-muted);
+  white-space: nowrap;
+}
+.work-eng-count {
+  font-size: 0.74rem;
+  font-weight: 600;
+  color: var(--evol-accent-text);
+  white-space: nowrap;
+}
+
+.work-marquee-host {
+  position: absolute;
+  inset: 0;
+  z-index: 3;
+}
+.work-marquee-host.is-active-tool {
+  cursor: crosshair;
+}
+.work-marquee-box {
+  position: absolute;
+  border: 1.5px dashed #22d3ee;
+  background: rgba(34, 211, 238, 0.14);
+  border-radius: 4px;
+  pointer-events: none;
+}
+
+.work-measure-badge {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding: 3px 8px;
+  border-radius: 7px;
+  background: rgba(10, 9, 20, 0.92);
+  border: 1px solid #10b981;
+  color: #f8fafc;
+  font-size: 11px;
+  line-height: 1.25;
+  white-space: nowrap;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.45);
+}
+.work-measure-badge b {
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+.work-measure-badge span {
+  font-size: 9.5px;
+  color: #cbd5e1;
+  font-variant-numeric: tabular-nums;
+}
+.work-measure-badge.status-tight {
+  border-color: #f59e0b;
+}
+.work-measure-badge.status-collision {
+  border-color: #ef4444;
+  color: #fecaca;
+}
+
+.work-tree-row.multi-active {
+  background: color-mix(in srgb, #22d3ee 16%, transparent);
+  border-color: rgba(34, 211, 238, 0.55);
+}
+
+.auto-aisle-form {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.auto-aisle-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+}
+.auto-aisle-grid label {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  font-size: 0.75rem;
+  color: var(--evol-muted);
+}
+.auto-aisle-grid .ant-input-number {
+  width: 100%;
+}
+.auto-aisle-toggles {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 6px 10px;
+  border-radius: 9px;
+  border: 1px solid var(--evol-border);
+  background: var(--evol-surface-subtle);
+}
+.auto-aisle-preview {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--evol-border);
+  background: var(--evol-surface-subtle);
+}
+.auto-aisle-preview.status-pass {
+  border-color: rgba(16, 185, 129, 0.45);
+}
+.auto-aisle-preview.status-tight {
+  border-color: rgba(245, 158, 11, 0.5);
+}
+.auto-aisle-preview.status-collision {
+  border-color: rgba(239, 68, 68, 0.55);
+}
+.auto-aisle-preview-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 0.78rem;
+  color: var(--evol-text);
+}
+

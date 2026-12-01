@@ -1,6 +1,14 @@
 import * as THREE from "three";
-import { getEntityAsset, getEntityScript, type EntityKind, type SceneObjectData } from "../../lib/workTypes";
+import {
+  getEntityAsset,
+  getEntityScript,
+  type AvoidanceState,
+  type EntityKind,
+  type SceneObjectData,
+  type Vec3,
+} from "../../lib/workTypes";
 import { World } from "./ecs";
+import { buildOccupancyCostmap, findPathAStar, type OccupancyCostmap } from "./navigation/costmap";
 import { applyJoint, type JointRig } from "./rig";
 import type { RosBridgeClient } from "./rosBridge";
 import { parseScript, type Instr } from "./script";
@@ -32,6 +40,13 @@ export interface Entity {
   targetY?: number;
   gaitPhase?: number;
   jointTargets?: Map<string, number>;
+  navPath?: { x: number; z: number }[];
+  navIdx?: number;
+  avoidanceState?: AvoidanceState;
+  yieldingTo?: string | null;
+  blockedSec?: number;
+  speedMult?: number;
+  steerBias?: number;
   mover?: { speed: number; turnRate: number; goal: { x: number; z: number } | null; faceYaw: number | null };
   lift?: { value: number; target: number; min: number; max: number; speed: number };
   script?: { program: Instr[]; pc: number; loops: { start: number; remaining: number }[]; timer: number; active: boolean; done: boolean };
@@ -62,6 +77,7 @@ export class Runtime {
   world = new World<Entity>();
   byId = new Map<string, Entity>();
   nodes = new Map<string, { group: THREE.Object3D; rig: JointRig[] }>();
+  costmap: OccupancyCostmap | null = null;
   logs: string[] = [];
   logVersion = 0;
   running = false;
@@ -70,6 +86,22 @@ export class Runtime {
   deliveries = 0;
   onPromote?: (id: string) => void;
   private lastLog = new Map<string, number>();
+
+  rebuildCostmap(objects: SceneObjectData[], worlds: Map<string, THREE.Matrix4>) {
+    this.costmap = buildOccupancyCostmap(objects, worlds);
+  }
+
+  getPlannedPathThree(id: string): Vec3[] | undefined {
+    const e = this.byId.get(id);
+    if (!e?.navPath || e.navPath.length === 0) return undefined;
+    const startIdx = Math.max(0, e.navIdx ?? 0);
+    if (startIdx >= e.navPath.length) return undefined;
+    const pts: Vec3[] = [[e.pos.x, 0.05, e.pos.z]];
+    for (let i = startIdx; i < e.navPath.length; i++) {
+      pts.push([e.navPath[i].x, 0.05, e.navPath[i].z]);
+    }
+    return pts;
+  }
 
   // ------------------------------------------------------------------ lifecycle
   start(
@@ -84,6 +116,7 @@ export class Runtime {
     this.deliveries = 0;
     this.logs = [];
     this.logVersion++;
+    this.rebuildCostmap(objects, worlds);
     for (const o of objects) {
       if (o.kind !== "robot" && o.kind !== "obstacle") continue;
       const w = worlds.get(o.id);
@@ -96,6 +129,11 @@ export class Runtime {
         speedScale: 1,
         targetY: _p.y,
         gaitPhase: 0,
+        avoidanceState: "clear",
+        yieldingTo: null,
+        blockedSec: 0,
+        speedMult: 1,
+        steerBias: 0,
       };
       const isStatic = staticIds.has(o.id);
       if (isStatic) e.staticSource = true;
@@ -193,6 +231,7 @@ export class Runtime {
     for (const e of this.world.with("script", "mover")) {
       if (!e.script!.done && !e.faulted && !e.rosDriven) this.step(e, dt * (e.speedScale ?? 1));
     }
+    this.avoidance(dt);
     this.motion(dt);
     this.lifts(dt);
     this.jointMotors(dt);
@@ -346,9 +385,28 @@ export class Runtime {
               if (!t) { this.log(`${e.label}: goto '${ins.label}' — no such object`); s.pc++; break; }
               x = t.pos.x + ins.dx; z = t.pos.z + ins.dz;
             }
-            m.goal = { x, z }; s.active = true;
+            const useCostmap = this.costmap && (e.asset === "robot" || e.asset === "humanoid");
+            const path = useCostmap
+              ? findPathAStar(this.costmap!, [e.pos.x, e.pos.z], [x, z])
+              : [{ x, z }];
+            e.navPath = path;
+            e.navIdx = 0;
+            m.goal = path[0] ? { x: path[0].x, z: path[0].z } : { x, z };
+            s.active = true;
           }
-          if (m.goal === null) { s.active = false; s.pc++; break; }
+          if (m.goal === null) {
+            if (e.navPath && e.navIdx !== undefined && e.navIdx + 1 < e.navPath.length) {
+              e.navIdx += 1;
+              const nextWp = e.navPath[e.navIdx];
+              m.goal = { x: nextWp.x, z: nextWp.z };
+              return;
+            }
+            e.navPath = undefined;
+            e.navIdx = undefined;
+            s.active = false;
+            s.pc++;
+            break;
+          }
           return;
         }
         case "face": {
@@ -432,32 +490,107 @@ export class Runtime {
   }
 
   // ------------------------------------------------------------------ systems
+  /** Pairwise forward-cone proximity yielding & deadlock tracking for ground mobile fleet. */
+  private avoidance(dt: number) {
+    const mobile: Entity[] = [];
+    for (const e of this.world.entities()) {
+      if (e.kind !== "robot" || e.staticSource) continue;
+      if (e.asset !== "robot" && e.asset !== "humanoid") continue;
+      e.avoidanceState = "clear";
+      e.yieldingTo = null;
+      e.speedMult = 1;
+      e.steerBias = 0;
+      mobile.push(e);
+    }
+
+    for (let i = 0; i < mobile.length; i++) {
+      const a = mobile[i];
+      if (a.faulted || a.rosDriven || !a.mover?.goal) {
+        a.blockedSec = 0;
+        continue;
+      }
+
+      const fwdX = Math.cos(a.yaw);
+      const fwdZ = -Math.sin(a.yaw);
+
+      for (let j = 0; j < mobile.length; j++) {
+        if (i === j) continue;
+        const b = mobile[j];
+        const dx = b.pos.x - a.pos.x;
+        const dz = b.pos.z - a.pos.z;
+        const d = Math.hypot(dx, dz);
+        if (d > 1.85 || d < 1e-4) continue;
+
+        const dirX = dx / d;
+        const dirZ = dz / d;
+        const forwardDot = fwdX * dirX + fwdZ * dirZ;
+        if (forwardDot < 0.25) continue;
+
+        // Deterministic priority: stationary/faulted gets yielded around, carrying wins, then alphabetical label
+        const bMoving = Boolean(b.mover?.goal && !b.faulted);
+        const aYields =
+          !bMoving ||
+          (Boolean(b.carrying) && !a.carrying) ||
+          (Boolean(b.carrying) === Boolean(a.carrying) && a.label.localeCompare(b.label) > 0);
+
+        if (!aYields && d > 1.05) continue;
+
+        if (d < 0.95) {
+          a.speedMult = 0;
+          a.avoidanceState = "blocked";
+          a.yieldingTo = b.label;
+        } else {
+          a.speedMult = Math.min(a.speedMult ?? 1, 0.35);
+          if (a.avoidanceState !== "blocked") {
+            a.avoidanceState = "yielding";
+            a.yieldingTo = b.label;
+          }
+          // Gentle right-hand lateral passing bias
+          const crossY = fwdX * dirZ - fwdZ * dirX;
+          a.steerBias = crossY >= 0 ? -0.45 : 0.45;
+        }
+      }
+
+      if (a.avoidanceState === "blocked") {
+        a.blockedSec = (a.blockedSec ?? 0) + dt;
+        if (a.blockedSec > 3.5) {
+          this.log(`${a.label}: yielding to ${a.yieldingTo ?? "traffic"} (${a.blockedSec.toFixed(1)}s)`);
+        }
+      } else {
+        a.blockedSec = 0;
+      }
+    }
+  }
+
   private motion(dt: number) {
     for (const e of this.world.with("mover")) {
       if (e.faulted || e.rosDriven) continue;
       const m = e.mover!;
-      const scale = e.speedScale ?? 1;
+      const scale = (e.speedScale ?? 1) * (e.speedMult ?? 1);
+      const turnScale = e.speedScale ?? 1;
       let dist = 0, dyaw = 0;
 
       // Altitude climbing for aerial drones
       if (e.targetY !== undefined && Math.abs(e.pos.y - e.targetY) > 0.01) {
-        const yStep = 1.6 * scale * dt;
+        const yStep = 1.6 * turnScale * dt;
         const diff = e.targetY - e.pos.y;
         e.pos.y += Math.abs(diff) <= yStep ? diff : Math.sign(diff) * yStep;
       }
 
       if (m.faceYaw !== null) {
-        const err = wrap(m.faceYaw - e.yaw), step = m.turnRate * scale * dt;
+        const err = wrap(m.faceYaw - e.yaw), step = m.turnRate * turnScale * dt;
         if (Math.abs(err) <= step) { e.yaw = m.faceYaw; dyaw = err; m.faceYaw = null; }
         else { dyaw = Math.sign(err) * step; e.yaw += dyaw; }
       } else if (m.goal) {
         const dx = m.goal.x - e.pos.x, dz = m.goal.z - e.pos.z, d = Math.hypot(dx, dz);
-        if (d < 0.05) m.goal = null;
+        const reachTol = e.navPath && e.navIdx !== undefined && e.navIdx < e.navPath.length - 1 ? 0.18 : 0.05;
+        if (d < reachTol) m.goal = null;
         else {
-          const err = wrap(Math.atan2(-dz, dx) - e.yaw);
-          dyaw = Math.max(-m.turnRate * scale * dt, Math.min(m.turnRate * scale * dt, err));
+          const desiredYaw = wrap(Math.atan2(-dz, dx) + (e.steerBias ?? 0));
+          const err = wrap(desiredYaw - e.yaw);
+          dyaw = Math.max(-m.turnRate * turnScale * dt, Math.min(m.turnRate * turnScale * dt, err));
           e.yaw += dyaw;
-          if (Math.abs(wrap(Math.atan2(-dz, dx) - e.yaw)) < 0.45) {
+          if (Math.abs(wrap(desiredYaw - e.yaw)) < 0.55 && scale > 0.01) {
             dist = Math.min(m.speed * scale * dt, d);
             e.pos.x += Math.cos(e.yaw) * dist;
             e.pos.z -= Math.sin(e.yaw) * dist;

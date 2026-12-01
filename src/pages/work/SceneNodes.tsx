@@ -28,7 +28,9 @@ export interface NodeCtx {
   worlds: Map<string, THREE.Matrix4>;
   assetUrls: Record<string, string>;
   selectedId: string | null;
-  onSelect: (id: string) => void;
+  selectedIds?: Set<string>;
+  onSelect: (id: string, additive?: boolean) => void;
+  onDoubleClickItem?: (id: string, point: Vec3) => void;
   register: (id: string, node: THREE.Object3D | null) => void;
   runtime: Runtime;
   prefs: ViewPrefs;
@@ -54,7 +56,7 @@ export function DynNode({ id, root, ctx }: { id: string; root: boolean; ctx: Nod
   const setRef = useCallback((n: THREE.Group | null) => { groupRef.current = n; register(id, n); }, [register, id]);
   if (!o) return null;
 
-  const selected = ctx.selectedId === id;
+  const selected = ctx.selectedId === id || Boolean(ctx.selectedIds?.has(id));
   const asset = getEntityAsset(o);
   const url = asset ? ctx.assetUrls[asset] : undefined;
   const tf = root
@@ -73,7 +75,12 @@ export function DynNode({ id, root, ctx }: { id: string; root: boolean; ctx: Nod
       onClick={(e) => {
         if (e.delta > 4) return;
         e.stopPropagation();
-        ctx.onSelect(id);
+        ctx.onSelect(id, e.nativeEvent.shiftKey);
+      }}
+      onDoubleClick={(e) => {
+        if (!ctx.onDoubleClickItem) return;
+        e.stopPropagation();
+        ctx.onDoubleClickItem(id, [e.point.x, e.point.y, e.point.z]);
       }}
     >
       <group ref={contentRef}>

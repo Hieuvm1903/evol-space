@@ -1,8 +1,10 @@
 import type {
+  AvoidanceState,
   RosDiagnostic,
   RosJointState,
   RosLaserScan,
   RosLogEntry,
+  RosPlannedPath,
   RosPoseState,
   RosTopicInfo,
   StreamStatus,
@@ -23,6 +25,9 @@ const DEFAULT_SUB_TOPICS: { topic: string; type: string; throttle?: number }[] =
   { topic: "/amr_1/odom", type: "nav_msgs/msg/Odometry", throttle: 40 },
   { topic: "/amr_2/odom", type: "nav_msgs/msg/Odometry", throttle: 40 },
   { topic: "/amr_3/odom", type: "nav_msgs/msg/Odometry", throttle: 40 },
+  { topic: "/amr_1/plan", type: "nav_msgs/msg/Path", throttle: 200 },
+  { topic: "/amr_2/plan", type: "nav_msgs/msg/Path", throttle: 200 },
+  { topic: "/amr_3/plan", type: "nav_msgs/msg/Path", throttle: 200 },
   { topic: "/dr_1/odom", type: "nav_msgs/msg/Odometry", throttle: 40 },
   { topic: "/dr_2/odom", type: "nav_msgs/msg/Odometry", throttle: 40 },
   { topic: "/tr_1/odom", type: "nav_msgs/msg/Odometry", throttle: 80 },
@@ -101,6 +106,7 @@ export class RosBridgeClient {
   poses = new Map<string, RosPoseState>();
   jointStates = new Map<string, RosJointState>();
   scans = new Map<string, RosLaserScan>();
+  plannedPaths = new Map<string, RosPlannedPath>();
   batteries = new Map<string, number>();
   diagnostics = new Map<string, RosDiagnostic>();
   topics = new Map<string, RosTopicInfo>();
@@ -185,6 +191,7 @@ export class RosBridgeClient {
     this.poses.clear();
     this.jointStates.clear();
     this.scans.clear();
+    this.plannedPaths.clear();
     this.batteries.clear();
     this.diagnostics.clear();
     this.topics.clear();
@@ -474,6 +481,22 @@ export class RosBridgeClient {
       return;
     }
 
+    if (topic.endsWith("/plan")) {
+      const ns = topic.slice(0, -"/plan".length);
+      const id = NS_TO_ID[ns] ?? ns.replace(/^\//, "").toUpperCase();
+      const rawPoses = Array.isArray(msg.poses) ? (msg.poses as Record<string, unknown>[]) : [];
+      const points: Vec3[] = [];
+      for (const ps of rawPoses) {
+        const p = (ps.pose as { position?: { x?: number; y?: number; z?: number } } | undefined)?.position;
+        if (p) {
+          const v = rosVecToThree(p);
+          points.push([v[0], 0.05, v[2]]);
+        }
+      }
+      this.plannedPaths.set(id, { id, ns, points, updatedAt: now });
+      return;
+    }
+
     if (topic.endsWith("/battery_state")) {
       const ns = topic.slice(0, -"/battery_state".length);
       const id = NS_TO_ID[ns] ?? ns.replace(/^\//, "").toUpperCase();
@@ -491,6 +514,9 @@ export class RosBridgeClient {
         if (!id) continue;
         const vals = Array.isArray(st.values) ? (st.values as { key?: string; value?: string }[]) : [];
         const kv = new Map(vals.map((v) => [String(v.key ?? ""), String(v.value ?? "")]));
+        const avRaw = kv.get("avoidance");
+        const avoidance: AvoidanceState | undefined =
+          avRaw === "blocked" || avRaw === "yielding" || avRaw === "clear" ? avRaw : undefined;
         this.diagnostics.set(id, {
           id,
           level: Number(st.level) || 0,
@@ -499,6 +525,8 @@ export class RosBridgeClient {
           batteryPct: kv.has("battery_pct") ? Number(kv.get("battery_pct")) : undefined,
           temperatureC: kv.has("temperature_c") ? Number(kv.get("temperature_c")) : undefined,
           speedMps: kv.has("speed_mps") ? Number(kv.get("speed_mps")) : undefined,
+          avoidance,
+          yieldingTo: kv.get("yielding_to") || undefined,
           updatedAt: now,
         });
       }
