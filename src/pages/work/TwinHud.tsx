@@ -17,33 +17,25 @@ import {
 } from "lucide-react";
 import type {
   CameraPreset,
-  FacilityKpis,
-  ReplayFrame,
-  StreamStatus,
   TwinOverlayPrefs,
 } from "../../lib/workTypes";
+import { useWorkStore } from "./stores/useWorkStore";
 
 interface KpiStripProps {
-  kpis: FacilityKpis;
-  playing: boolean;
-  paused: boolean;
-  replayIndex: number | null;
-  replayTimeSec: number | null;
-  streamStatus: StreamStatus;
-  rosStatus?: StreamStatus;
   onAlertClick?: () => void;
 }
 
-export function TwinKpiStrip({
-  kpis,
-  playing,
-  paused,
-  replayIndex,
-  replayTimeSec,
-  streamStatus,
-  rosStatus,
+export const TwinKpiStrip = React.memo(function TwinKpiStrip({
   onAlertClick,
 }: KpiStripProps) {
+  const kpis = useWorkStore((s) => s.kpis);
+  const playing = useWorkStore((s) => s.playing);
+  const paused = useWorkStore((s) => s.paused);
+  const replayIndex = useWorkStore((s) => s.replayIndex);
+  const replayFrames = useWorkStore((s) => s.replayFrames);
+  const streamStatus = useWorkStore((s) => s.streamStatus);
+  const rosStatus = useWorkStore((s) => s.rosStatus);
+  const replayTimeSec = replayIndex !== null ? replayFrames[replayIndex]?.timeSec ?? 0 : null;
   const rosLive = rosStatus === "connected";
   const stateLabel =
     replayIndex !== null
@@ -103,7 +95,7 @@ export function TwinKpiStrip({
       </button>
     </div>
   );
-}
+});
 
 interface ControlsBarProps {
   cameraPreset: CameraPreset;
@@ -111,8 +103,6 @@ interface ControlsBarProps {
   overlays: TwinOverlayPrefs;
   onOverlays: (patch: Partial<TwinOverlayPrefs>) => void;
   hasSelection: boolean;
-  replayFrames: ReplayFrame[];
-  replayIndex: number | null;
   onReplaySeek: (idx: number | null) => void;
 }
 
@@ -124,16 +114,16 @@ const PRESETS: { id: CameraPreset; label: string }[] = [
   { id: "dock", label: "Dock" },
 ];
 
-export function TwinControlsBar({
+export const TwinControlsBar = React.memo(function TwinControlsBar({
   cameraPreset,
   onCameraPreset,
   overlays,
   onOverlays,
   hasSelection,
-  replayFrames,
-  replayIndex,
   onReplaySeek,
 }: ControlsBarProps) {
+  const replayFrames = useWorkStore((s) => s.replayFrames);
+  const replayIndex = useWorkStore((s) => s.replayIndex);
   const maxIdx = Math.max(0, replayFrames.length - 1);
   const currentIdx = replayIndex === null ? maxIdx : Math.min(replayIndex, maxIdx);
   const currentTime = replayFrames[currentIdx]?.timeSec ?? 0;
@@ -245,4 +235,4 @@ export function TwinControlsBar({
       )}
     </div>
   );
-}
+});

@@ -8,6 +8,31 @@ export type WorldNodeId =
   | "blank"
   | "profile";
 
+export type CameraPreset = "overview" | "close" | "aerial";
+
+export const CAMERA_PRESETS: Record<
+  CameraPreset,
+  { pos: [number, number, number]; target: [number, number, number] }
+> = {
+  overview: { pos: [0, 12.5, 22.5], target: [0, 1.4, 0] },
+  close: { pos: [5.4, 4.6, 8.8], target: [0, 1.6, 0] },
+  aerial: { pos: [0.1, 25.5, 11.5], target: [0, 0.8, 0] },
+};
+
+export interface WorldWarpState {
+  active: boolean;
+  path: string;
+  timer: number;
+  targetPos: [number, number, number];
+  targetLook: [number, number, number];
+}
+
+export interface WorldCamPresetState {
+  active: boolean;
+  pos: [number, number, number];
+  target: [number, number, number];
+}
+
 export interface WorldRouteNode {
   id: WorldNodeId;
   label: string;

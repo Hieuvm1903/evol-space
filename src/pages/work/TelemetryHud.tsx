@@ -1,10 +1,8 @@
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useMemo, useRef } from "react";
 import { ChevronDown, ChevronUp, Gauge, X } from "lucide-react";
-import type { PerfStats } from "../../lib/workTypes";
+import { useWorkStore } from "./stores/useWorkStore";
 
 interface TelemetryHudProps {
-  stats: PerfStats | null;
-  backend: string;
   expanded: boolean;
   onToggleExpanded: () => void;
   onClose: () => void;
@@ -18,27 +16,25 @@ function formatCompact(n: number): string {
   return n.toLocaleString();
 }
 
-export default function TelemetryHud({
-  stats,
-  backend,
+export default React.memo(function TelemetryHud({
   expanded,
   onToggleExpanded,
   onClose,
 }: TelemetryHudProps) {
-  const [fpsHistory, setFpsHistory] = useState<number[]>([]);
-
-  useEffect(() => {
-    if (!stats || stats.fps <= 0) return;
-    setFpsHistory((prev) => {
-      const next = [...prev, stats.fps];
-      return next.length > MAX_SAMPLES ? next.slice(next.length - MAX_SAMPLES) : next;
-    });
-  }, [stats]);
+  const stats = useWorkStore((s) => s.stats);
+  const backend = useWorkStore((s) => s.backend);
+  const historyRef = useRef<number[]>([]);
 
   const fps = stats?.fps ?? 0;
   const fpsTier = fps <= 0 ? "idle" : fps < 30 ? "low" : fps < 50 ? "warn" : "good";
 
   const sparkline = useMemo(() => {
+    if (stats && stats.fps > 0) {
+      const next = historyRef.current;
+      next.push(stats.fps);
+      if (next.length > MAX_SAMPLES) next.shift();
+    }
+    const fpsHistory = historyRef.current;
     if (fpsHistory.length < 2) return "";
     const maxVal = Math.max(60, ...fpsHistory);
     const w = 100;
@@ -50,7 +46,7 @@ export default function TelemetryHud({
         return `${x.toFixed(1)},${y.toFixed(1)}`;
       })
       .join(" ");
-  }, [fpsHistory]);
+  }, [stats]);
 
   return (
     <div className={`work-telemetry-hud evol-glass-card${expanded ? "" : " compact"}`}>
@@ -138,4 +134,4 @@ export default function TelemetryHud({
       )}
     </div>
   );
-}
+});

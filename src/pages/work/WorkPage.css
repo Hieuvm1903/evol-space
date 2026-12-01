@@ -521,7 +521,7 @@
   font-size: 0.74rem;
   cursor: pointer;
   white-space: nowrap;
-  transition: all .15s ease;
+  transition: color .15s ease, border-color .15s ease, background-color .15s ease;
 }
 .twin-dock-btn:hover:not(:disabled) { color: var(--evol-text-strong); border-color: var(--evol-green); }
 .twin-dock-btn.active { color: var(--evol-accent-text); border-color: var(--evol-green-light); background: color-mix(in srgb, var(--evol-green-light) 12%, transparent); }
@@ -1110,3 +1110,8 @@
   color: var(--evol-text);
 }
 
+.work-stage .evol-glass-card,
+.work-side.evol-glass-card {
+  backdrop-filter: blur(6px);
+  -webkit-backdrop-filter: blur(6px);
+}

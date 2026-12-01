@@ -77,6 +77,7 @@ export function useWorkAssets({ startSimulation, stopSimulation, disconnectStrea
 
   const bridgeRef = useRef<CanvasBridge | null>(null);
   const restoredRef = useRef(false);
+  const savedSnapRef = useRef<{ version: string | null; objects: SceneObjectData[]; zones: ZoneDef[] } | null>(null);
 
   const objects = useWorkStore((s) => s.objects);
   const zones = useWorkStore((s) => s.zones);
@@ -84,7 +85,6 @@ export function useWorkAssets({ startSimulation, stopSimulation, disconnectStrea
   const savedKey = useWorkStore((s) => s.savedKey);
   const prefs = useWorkStore((s) => s.prefs);
   const workspaceMode = useWorkStore((s) => s.workspaceMode);
-  const playing = useWorkStore((s) => s.playing);
 
   useEffect(() => {
     aiAssetsRef.current = aiAssets;
@@ -131,10 +131,17 @@ export function useWorkAssets({ startSimulation, stopSimulation, disconnectStrea
         .length,
     [objects, assetUrls],
   );
-  const currentKey = useMemo(() => JSON.stringify([activeSet?.version ?? null, objects, zones]), [activeSet, objects, zones]);
-  const dirty = sceneId !== null ? currentKey !== savedKey : objects.length > 0 && savedKey !== currentKey;
+  const dirty = useMemo(() => {
+    const snap = savedSnapRef.current;
+    const ver = activeSet?.version ?? null;
+    if (snap && snap.version === ver && snap.objects === objects && snap.zones === zones) {
+      return false;
+    }
+    if (sceneId !== null) return true;
+    return objects.length > 0 && savedKey !== "";
+  }, [activeSet?.version, objects, zones, sceneId, savedKey]);
 
-  // Initial model sets + cached AI GLBs
+  // Initial model sets + deferred cached AI GLBs
   useEffect(() => {
     let cancelled = false;
     (async () => {
@@ -150,7 +157,8 @@ export function useWorkAssets({ startSimulation, stopSimulation, disconnectStrea
       if (!cancelled) setLoadingSets(false);
     })();
 
-    (async () => {
+    const rebuildCachedAi = async () => {
+      if (cancelled) return;
       try {
         const raw = localStorage.getItem(AI_BLUEPRINTS_KEY);
         if (!raw) return;
@@ -168,10 +176,23 @@ export function useWorkAssets({ startSimulation, stopSimulation, disconnectStrea
       } catch {
         /* ignore corrupt cache */
       }
-    })();
+    };
+
+    const ric = (window as Window & { requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number }).requestIdleCallback;
+    let idleHandle: number | null = null;
+    let timerHandle: number | null = null;
+    if (ric) {
+      idleHandle = ric(() => { void rebuildCachedAi(); }, { timeout: 1200 });
+    } else {
+      timerHandle = window.setTimeout(() => { void rebuildCachedAi(); }, 350);
+    }
 
     return () => {
       cancelled = true;
+      if (idleHandle !== null) {
+        (window as Window & { cancelIdleCallback?: (id: number) => void }).cancelIdleCallback?.(idleHandle);
+      }
+      if (timerHandle !== null) clearTimeout(timerHandle);
       disconnectStreams();
       for (const item of Object.values(aiAssetsRef.current)) {
         useGLTF.clear(item.url);
@@ -269,7 +290,8 @@ export function useWorkAssets({ startSimulation, stopSimulation, disconnectStrea
         store.setDrawingArea(false);
         store.setSceneId(row.id);
         store.setSceneName(row.name);
-        store.setSavedKey(JSON.stringify([set?.version ?? null, objs, loadedZones]));
+        savedSnapRef.current = { version: set?.version ?? null, objects: objs, zones: loadedZones };
+        store.setSavedKey(`${row.id}:${set?.version ?? ""}`);
         store.clearSelection();
         store.clearMeasurements();
         saveJson(LAST_SCENE_KEY, row.id);
@@ -309,6 +331,7 @@ export function useWorkAssets({ startSimulation, stopSimulation, disconnectStrea
           store.setZones(nextZones);
           store.resetObjects(out);
           store.setSceneName("sand3d Warehouse Twin");
+          savedSnapRef.current = { version: activeSet.version, objects: out, zones: nextZones };
           startSimulation(out, activeSet, nextZones);
         }
       }
@@ -325,6 +348,7 @@ export function useWorkAssets({ startSimulation, stopSimulation, disconnectStrea
     store.setDrawingArea(false);
     store.setSceneId(null);
     store.setSceneName("Untitled scene");
+    savedSnapRef.current = null;
     store.setSavedKey("");
     store.clearSelection();
     store.clearMeasurements();
@@ -345,9 +369,10 @@ export function useWorkAssets({ startSimulation, stopSimulation, disconnectStrea
       const store = useWorkStore.getState();
       store.setSaving(true);
       try {
-        const keyNow = currentKey;
+        const snapObjects = store.objects;
+        const snapZones = store.zones;
         const aiBlueprints: Record<string, AiModelBlueprint> = {};
-        for (const o of store.objects) {
+        for (const o of snapObjects) {
           const asset = getEntityAsset(o);
           if (asset && aiAssets[asset]) aiBlueprints[asset] = aiAssets[asset].blueprint;
         }
@@ -358,14 +383,15 @@ export function useWorkAssets({ startSimulation, stopSimulation, disconnectStrea
           set: activeSet,
           doc: {
             version: 3,
-            objects: store.objects,
-            zones: store.zones,
+            objects: snapObjects,
+            zones: snapZones,
             ...(Object.keys(aiBlueprints).length > 0 ? { aiBlueprints } : {}),
           },
         });
         store.setSceneId(row.id);
         store.setSceneName(row.name);
-        store.setSavedKey(keyNow);
+        savedSnapRef.current = { version: activeSet.version, objects: snapObjects, zones: snapZones };
+        store.setSavedKey(`${row.id}:${activeSet.version}`);
         saveJson(LAST_SCENE_KEY, row.id);
         notify.updated(`"${row.name}" saved.`);
         refreshScenes();
@@ -374,7 +400,7 @@ export function useWorkAssets({ startSimulation, stopSimulation, disconnectStrea
       }
       useWorkStore.getState().setSaving(false);
     },
-    [user, activeSet, currentKey, aiAssets, refreshScenes],
+    [user, activeSet, aiAssets, refreshScenes],
   );
 
   const removeScene = useCallback(

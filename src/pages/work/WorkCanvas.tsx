@@ -5,7 +5,6 @@ import * as THREE from "three";
 import { childrenIndex, descendantsOf } from "../../lib/sceneMath";
 import {
   getEntityAsset,
-  type AssetTelemetry,
   type AuthorToolMode,
   type CameraMode,
   type CameraPreset,
@@ -78,7 +77,7 @@ class CanvasErrorBoundary extends React.Component<
   }
 }
 
-function ViewGrid({
+const ViewGrid = React.memo(function ViewGrid({
   fineCenter,
   fineGrid,
   fineOpacity,
@@ -116,7 +115,7 @@ function ViewGrid({
   }, [grids]);
 
   return <>{grids.map((g, i) => <primitive key={i} object={g} />)}</>;
-}
+});
 
 /** Lets DOM code ask "where on the floor is this screen point?" and run screen-space box selection. */
 function Bridge({
@@ -188,13 +187,17 @@ function Bridge({
 }
 
 /** Orbit around the selected object; with nothing selected, go back to the default pivot. */
-function FocusController({ selectedId, enabled, getObject, home }: {
-  selectedId: string | null; enabled: boolean; getObject: () => THREE.Object3D | null; home: THREE.Vector3;
+function FocusController({ selectedId, enabled, getObject, vis, home }: {
+  selectedId: string | null;
+  enabled: boolean;
+  getObject: () => THREE.Object3D | null;
+  vis: React.MutableRefObject<Map<string, VisEntry>>;
+  home: THREE.Vector3;
 }) {
   const controls = useThree((s) => s.controls) as unknown as { target: THREE.Vector3; update: () => void } | null;
   const goal = useRef<THREE.Vector3 | null>(null);
   const pending = useRef(true);
-  const box = useMemo(() => new THREE.Box3(), []);
+  const tmpCenter = useMemo(() => new THREE.Vector3(), []);
 
   useEffect(() => { pending.current = true; goal.current = null; }, [selectedId, enabled]);
 
@@ -203,11 +206,19 @@ function FocusController({ selectedId, enabled, getObject, home }: {
     if (pending.current) {
       if (!selectedId || !enabled) { goal.current = home.clone(); pending.current = false; }
       else {
-        const obj = getObject();
-        if (obj) {
-          box.setFromObject(obj);
-          if (!box.isEmpty()) goal.current = box.getCenter(new THREE.Vector3());
+        const entry = vis.current.get(selectedId);
+        if (entry) {
+          entry.group.updateWorldMatrix(true, false);
+          tmpCenter.copy(entry.center).applyMatrix4(entry.group.matrixWorld);
+          goal.current = tmpCenter.clone();
           pending.current = false;
+        } else {
+          const obj = getObject();
+          if (obj) {
+            obj.updateWorldMatrix(true, false);
+            goal.current = obj.getWorldPosition(new THREE.Vector3());
+            pending.current = false;
+          }
         }
       }
     }
@@ -373,7 +384,18 @@ function RuntimeDriver({
   paused: boolean;
   timeScale: number;
 }) {
+  const needsSyncRef = useRef(true);
+  useEffect(() => {
+    needsSyncRef.current = true;
+  }, [objects, worlds, playing, paused]);
+
   useFrame((_, dt) => {
+    const rosConnected = rosClient.getStatus() === "connected";
+    const streamConnected = twinEngine.getStreamStatus() === "connected";
+    if (!playing && !rosConnected && !streamConnected && !needsSyncRef.current) {
+      return;
+    }
+    needsSyncRef.current = false;
     const clamped = Math.min(dt, 0.05) * timeScale;
     if (playing && !paused) runtime.tick(clamped);
     runtime.applyRosState(rosClient, clamped, rosDriveScene);
@@ -473,7 +495,6 @@ export interface WorkCanvasProps {
   rosSelectedRobot: string;
   onPickRosGoal: (x: number, z: number) => void;
   workspaceMode: WorkspaceMode;
-  telemetryList: AssetTelemetry[];
   zones: ZoneDef[];
   selectedZoneId: string | null;
   interactiveZones: boolean;
@@ -562,17 +583,21 @@ function WorkCanvasInner(p: WorkCanvasProps) {
 
   const selectedIdSet = useMemo(() => new Set(selectedIds), [selectedIds]);
 
-  const handleDoubleClickItem = useCallback(
-    (id: string, point: Vec3) => {
-      if (p.activeTool !== "select") return;
-      const obj = byId.get(id);
-      const asset = obj ? getEntityAsset(obj) : null;
-      const [w, d, h] = getAssetFootprint(asset);
-      const radius = asset === "warehouse" ? 4.5 : Math.max(w, d, h) * 0.65;
-      p.onFlyTo(point, radius);
-    },
-    [byId, p],
-  );
+  const byIdRef = useRef(byId);
+  byIdRef.current = byId;
+  const activeToolRef = useRef(p.activeTool);
+  activeToolRef.current = p.activeTool;
+  const onFlyToRef = useRef(p.onFlyTo);
+  onFlyToRef.current = p.onFlyTo;
+
+  const handleDoubleClickItem = useCallback((id: string, point: Vec3) => {
+    if (activeToolRef.current !== "select") return;
+    const obj = byIdRef.current.get(id);
+    const asset = obj ? getEntityAsset(obj) : null;
+    const [w, d, h] = getAssetFootprint(asset);
+    const radius = asset === "warehouse" ? 4.5 : Math.max(w, d, h) * 0.65;
+    onFlyToRef.current(point, radius);
+  }, []);
 
   const ctx: NodeCtx = useMemo(() => ({
     byId,
@@ -689,7 +714,7 @@ function WorkCanvasInner(p: WorkCanvasProps) {
     <div className="work-canvas-fill" style={{ background: backdrop.bg }}>
       <Canvas
         shadows
-        dpr={[1, 2]}
+        dpr={[1, 1.5]}
         camera={{ position: [14.5, 11.5, 17.5], fov: 42, near: 0.05, far: 300 }}
         gl={{ antialias: true, powerPreference: "high-performance", toneMapping: THREE.ACESFilmicToneMapping, toneMappingExposure: 1.05 }}
         onCreated={({ gl }) => {
@@ -723,7 +748,7 @@ function WorkCanvasInner(p: WorkCanvasProps) {
             <hemisphereLight args={[backdrop.hemiSky, backdrop.hemiGround, backdrop.hemiIntensity]} />
             <directionalLight
               position={[10, 16, 10]} intensity={1.15} castShadow={prefs.shadows}
-              shadow-mapSize={[2048, 2048]} shadow-bias={-0.0004}
+              shadow-mapSize={[1024, 1024]} shadow-bias={-0.0005}
               shadow-camera-left={-16} shadow-camera-right={16} shadow-camera-top={16} shadow-camera-bottom={-16}
             />
           </>
@@ -760,7 +785,6 @@ function WorkCanvasInner(p: WorkCanvasProps) {
           workspaceMode={p.workspaceMode}
           objects={objects}
           worlds={worlds}
-          telemetryList={p.telemetryList}
           zones={p.zones}
           selectedId={selectedId}
           selectedZoneId={p.selectedZoneId}
@@ -1022,6 +1046,7 @@ function WorkCanvasInner(p: WorkCanvasProps) {
           selectedId={isMulti ? null : selectedId}
           enabled={prefs.focusSelection && !(p.workspaceMode === "twin" && p.overlays.followSelected)}
           getObject={() => selGroup}
+          vis={vis}
           home={HOME}
         />
         <TwinCameraController

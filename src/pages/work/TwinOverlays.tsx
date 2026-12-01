@@ -19,6 +19,7 @@ import { buildCostmapCanvasTexture, type OccupancyCostmap } from "./navigation/c
 import type { Runtime } from "./runtime";
 import type { RosBridgeClient } from "./rosBridge";
 import { BASE_ORTHO_SPAN, BASE_PERSP_FOV } from "./lodCompute";
+import { useWorkStore } from "./stores/useWorkStore";
 
 const STATUS_COLORS: Record<HealthStatus, string> = {
   nominal: "#22d3ee",
@@ -55,7 +56,7 @@ export const DEFAULT_ZONES: ZoneDef[] = [
 ];
 
 /** Procedural PBR studio environment map + matching depth fog. */
-export function StudioEnvironment({
+export const StudioEnvironment = React.memo(function StudioEnvironment({
   fogColor = "#07060f",
   fogDensity = 0.011,
   envIntensity = 0.48,
@@ -87,7 +88,7 @@ export function StudioEnvironment({
   }, [scene, envIntensity]);
 
   return <fogExp2 attach="fog" args={[fogColor, fogDensity]} />;
-}
+});
 
 /** Damped camera preset transitions + optional robot follow-cam, yielding cleanly to user OrbitControls drag. */
 export function TwinCameraController({
@@ -716,11 +717,10 @@ export function CostmapOverlay({ costmap }: { costmap: OccupancyCostmap }) {
   );
 }
 
-export function TwinOverlays({
+export const TwinOverlays = React.memo(function TwinOverlays({
   workspaceMode,
   objects,
   worlds,
-  telemetryList,
   zones,
   selectedId,
   selectedZoneId,
@@ -734,7 +734,6 @@ export function TwinOverlays({
   workspaceMode: WorkspaceMode;
   objects: SceneObjectData[];
   worlds: Map<string, THREE.Matrix4>;
-  telemetryList: AssetTelemetry[];
   zones: ZoneDef[];
   selectedId: string | null;
   selectedZoneId?: string | null;
@@ -745,6 +744,7 @@ export function TwinOverlays({
   runtime: Runtime;
   costmap?: OccupancyCostmap | null;
 }) {
+  const telemetryList = useWorkStore((s) => (workspaceMode === "twin" ? s.allTelemetry : EMPTY_TELEMETRY));
   const byId = useMemo(() => new Map(objects.map((o) => [o.id, o])), [objects]);
   const telemetryById = useMemo(() => new Map(telemetryList.map((t) => [t.id, t])), [telemetryList]);
 
@@ -788,7 +788,9 @@ export function TwinOverlays({
           })}
     </>
   );
-}
+});
+
+const EMPTY_TELEMETRY: AssetTelemetry[] = [];
 
 const MAX_LIDAR_PTS = 256;
 

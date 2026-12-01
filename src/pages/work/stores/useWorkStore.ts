@@ -1,17 +1,22 @@
 import { create } from "zustand";
 import type {
+  AssetTelemetry,
   AuthorToolMode,
   CameraPreset,
+  FacilityKpis,
   FlyToTarget,
   MeasurementSegment,
   PerfStats,
+  ReplayFrame,
   RosConnectionMode,
   RosLogEntry,
   RosTopicInfo,
   SceneObjectData,
   SceneSummary,
   StreamStatus,
+  TwinAlert,
   TwinOverlayPrefs,
+  TwinScenario,
   Vec3,
   ViewPrefs,
   WorkspaceMode,
@@ -146,6 +151,15 @@ export interface WorkStoreState {
   epoch: number;
   logs: string[];
 
+  // Digital Twin live telemetry & replay
+  kpis: FacilityKpis;
+  fleet: AssetTelemetry[];
+  allTelemetry: AssetTelemetry[];
+  alerts: TwinAlert[];
+  replayFrames: ReplayFrame[];
+  replayIndex: number | null;
+  scenario: TwinScenario;
+
   // ROS 2 & WebSocket UI controls
   streamStatus: StreamStatus;
   streamUrl: string;
@@ -216,6 +230,14 @@ export interface WorkStoreState {
   bumpEpoch: () => void;
   setLogs: (logs: string[]) => void;
 
+  setReplayIndex: (idx: number | null) => void;
+  setScenario: (s: TwinScenario) => void;
+  setAlerts: (alerts: TwinAlert[]) => void;
+  setFleet: (fleet: AssetTelemetry[]) => void;
+  setAllTelemetry: (all: AssetTelemetry[]) => void;
+  setKpis: (kpis: FacilityKpis) => void;
+  setReplayFrames: (frames: ReplayFrame[]) => void;
+
   setStreamStatus: (s: StreamStatus) => void;
   setStreamUrl: (url: string) => void;
   setRosMode: (m: RosConnectionMode) => void;
@@ -275,6 +297,25 @@ export const useWorkStore = create<WorkStoreState>((set) => ({
   forced: new Set(),
   epoch: 0,
   logs: [],
+
+  kpis: {
+    throughputPerHr: 0,
+    activeRobots: 0,
+    totalRobots: 0,
+    avgUtilizationPct: 0,
+    avgCycleSec: 0,
+    totalPowerKw: 0,
+    activeAlerts: 0,
+    uptimeSec: 0,
+    totalPickups: 0,
+    totalDeliveries: 0,
+  },
+  fleet: [],
+  allTelemetry: [],
+  alerts: [],
+  replayFrames: [],
+  replayIndex: null,
+  scenario: "nominal",
 
   streamStatus: "disconnected",
   streamUrl: "ws://localhost:8765/twin",
@@ -431,6 +472,14 @@ export const useWorkStore = create<WorkStoreState>((set) => ({
     })),
   bumpEpoch: () => set((s) => ({ epoch: s.epoch + 1 })),
   setLogs: (logs) => set({ logs }),
+
+  setReplayIndex: (replayIndex) => set({ replayIndex }),
+  setScenario: (scenario) => set({ scenario }),
+  setAlerts: (alerts) => set({ alerts }),
+  setFleet: (fleet) => set({ fleet }),
+  setAllTelemetry: (allTelemetry) => set({ allTelemetry }),
+  setKpis: (kpis) => set({ kpis }),
+  setReplayFrames: (replayFrames) => set({ replayFrames }),
 
   setStreamStatus: (streamStatus) => set({ streamStatus }),
   setStreamUrl: (streamUrl) => set({ streamUrl }),

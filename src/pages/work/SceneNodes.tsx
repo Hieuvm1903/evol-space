@@ -48,7 +48,7 @@ export function worldProps(m: THREE.Matrix4): { position: Vec3; quaternion: [num
 // ---------------------------------------------------------------------------
 // A node in the scene graph.
 // ---------------------------------------------------------------------------
-export function DynNode({ id, root, ctx }: { id: string; root: boolean; ctx: NodeCtx }) {
+export const DynNode = React.memo(function DynNode({ id, root, ctx }: { id: string; root: boolean; ctx: NodeCtx }) {
   const o = ctx.byId.get(id);
   const groupRef = useRef<THREE.Group | null>(null);
   const contentRef = useRef<THREE.Group>(null);
@@ -97,7 +97,7 @@ export function DynNode({ id, root, ctx }: { id: string; root: boolean; ctx: Nod
       {kids.map((c) => <DynNode key={`${c}:${ctx.epoch}`} id={c} root={false} ctx={ctx} />)}
     </group>
   );
-}
+});
 
 // ---------------------------------------------------------------------------
 // A model: clones the glTF tree, builds calculated LOD1/LOD2 groups,

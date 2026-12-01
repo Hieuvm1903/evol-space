@@ -236,7 +236,7 @@ interface Props {
   onDoubleClickItem?: (id: string, point: [number, number, number]) => void;
 }
 
-export default function StaticBatches({
+export default React.memo(function StaticBatches({
   statics,
   worlds,
   assetUrls,
@@ -282,4 +282,4 @@ export default function StaticBatches({
       ))}
     </>
   );
-}
+});

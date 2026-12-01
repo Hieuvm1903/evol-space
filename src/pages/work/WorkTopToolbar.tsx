@@ -30,10 +30,7 @@ import {
 import type {
   AuthorToolMode,
   CameraMode,
-  FacilityKpis,
   ModelSetRow,
-  ReplayFrame,
-  StreamStatus,
   WorkspaceMode,
 } from "../../lib/workTypes";
 import { TwinKpiStrip } from "./TwinHud";
@@ -43,9 +40,6 @@ interface Props {
   activeSet: ModelSetRow | null;
   dirty: boolean;
   userLoggedIn: boolean;
-  activeKpis: FacilityKpis;
-  replayIndex: number | null;
-  replayFrames: ReplayFrame[];
   onModeChange: (next: WorkspaceMode) => void;
   onSave: (asNew: boolean) => void;
   onPlay: () => void;
@@ -58,13 +52,10 @@ interface Props {
   onClearSelection: () => void;
 }
 
-export default function WorkTopToolbar({
+export default React.memo(function WorkTopToolbar({
   activeSet,
   dirty,
   userLoggedIn,
-  activeKpis,
-  replayIndex,
-  replayFrames,
   onModeChange,
   onSave,
   onPlay,
@@ -113,8 +104,6 @@ export default function WorkTopToolbar({
   const paused = useWorkStore((s) => s.paused);
   const timeScale = useWorkStore((s) => s.timeScale);
   const setTimeScale = useWorkStore((s) => s.setTimeScale);
-  const streamStatus = useWorkStore((s) => s.streamStatus);
-  const rosStatus: StreamStatus = useWorkStore((s) => s.rosStatus);
 
   const playControls = (
     <>
@@ -298,16 +287,7 @@ export default function WorkTopToolbar({
         </div>
 
         {workspaceMode === "twin" && (
-          <TwinKpiStrip
-            kpis={activeKpis}
-            playing={playing}
-            paused={paused}
-            replayIndex={replayIndex}
-            replayTimeSec={replayIndex !== null ? replayFrames[replayIndex]?.timeSec ?? 0 : null}
-            streamStatus={streamStatus}
-            rosStatus={rosStatus}
-            onAlertClick={onAlertClick}
-          />
+          <TwinKpiStrip onAlertClick={onAlertClick} />
         )}
       </div>
 
@@ -424,4 +404,4 @@ export default function WorkTopToolbar({
       )}
     </>
   );
-}
+});

@@ -13,18 +13,12 @@ import {
   getEntityScript,
   isRobotAsset,
   type AiGenerateOptions,
-  type AssetTelemetry,
   type CanvasBgMode,
   type LightType,
   type ModelSetRow,
-  type PerfStats,
   type RosConnectionMode,
-  type RosLogEntry,
-  type RosTopicInfo,
   type SceneObjectData,
   type SceneSummary,
-  type StreamStatus,
-  type TwinAlert,
   type TwinScenario,
   type Vec3,
   type ViewPrefs,
@@ -37,6 +31,7 @@ import RosSidebarTab from "./RosSidebarTab";
 import TwinSidebarTab from "./TwinSidebarTab";
 import HelpTip from "../../components/HelpTip";
 import { CANVAS_BG_OPTIONS } from "./canvasBackdrop";
+import { useWorkStore } from "./stores/useWorkStore";
 
 export const DRAG_MIME = "application/x-work-asset";
 const NODE_MIME = "application/x-work-node";
@@ -92,20 +87,14 @@ interface Props {
   onSelectObject: (id: string, additive?: boolean) => void; onDeleteObject: (id: string) => void;
   onReparent: (id: string, parentId: string | null) => void;
   // view
-  prefs: ViewPrefs; onPrefs: (patch: Partial<ViewPrefs>) => void; stats: PerfStats | null; backend: string;
+  prefs: ViewPrefs; onPrefs: (patch: Partial<ViewPrefs>) => void;
   // digital twin
   workspaceMode: WorkspaceMode;
   activeTab: string;
   onTabChange: (key: string) => void;
-  fleet: AssetTelemetry[];
-  scenario: TwinScenario;
-  alerts: TwinAlert[];
-  streamStatus: StreamStatus;
-  streamUrl: string;
   onScenario: (s: TwinScenario) => void;
   onAcknowledgeAlert: (alertId: string) => void;
   onClearAlerts: () => void;
-  onStreamUrlChange: (url: string) => void;
   onConnectStream: (url: string) => void;
   onDisconnectStream: () => void;
   // areas / zones
@@ -121,26 +110,9 @@ interface Props {
   onDeleteZone: (id: string) => void;
   onResetZones: () => void;
   // ROS 2
-  rosStatus: StreamStatus;
-  rosMode: RosConnectionMode;
-  rosUrl: string;
-  rosDriveScene: boolean;
-  rosShowLidar: boolean;
-  rosGoalPick: boolean;
-  rosTeleopKeys: boolean;
-  rosSelectedRobot: string;
-  rosNodes: string[];
-  rosTopics: RosTopicInfo[];
-  rosLogs: RosLogEntry[];
   onRosModeChange: (m: RosConnectionMode) => void;
-  onRosUrlChange: (url: string) => void;
   onRosConnect: () => void;
   onRosDisconnect: () => void;
-  onToggleRosDriveScene: (v: boolean) => void;
-  onToggleRosShowLidar: (v: boolean) => void;
-  onToggleRosGoalPick: () => void;
-  onToggleRosTeleopKeys: (v: boolean) => void;
-  onRosSelectRobot: (id: string) => void;
   onRosPublishTwist: (robotId: string, linear: Vec3, angularZ: number) => void;
   onRosSendGoal: (robotId: string, x: number, z: number) => void;
   onRosResumePatrol: (robotId?: string) => void;
@@ -160,23 +132,149 @@ const renderTabIcon = (title: string, icon: React.ReactNode, badgeCount?: number
   </Tooltip>
 );
 
-export default function WorkSidebar(p: Props) {
-  const unackAlerts = p.alerts.filter((a) => !a.acknowledged).length;
+const TwinTabBadge = React.memo(function TwinTabBadge() {
+  const alerts = useWorkStore((s) => s.alerts);
+  const unackAlerts = useMemo(() => alerts.filter((a) => !a.acknowledged).length, [alerts]);
+  return renderTabIcon(
+    unackAlerts > 0 ? `Digital Twin (${unackAlerts} alert${unackAlerts === 1 ? "" : "s"})` : "Digital Twin",
+    <Activity size={16} />,
+    unackAlerts,
+  );
+});
 
+const RosTabBadge = React.memo(function RosTabBadge() {
+  const rosStatus = useWorkStore((s) => s.rosStatus);
+  const streamStatus = useWorkStore((s) => s.streamStatus);
+  const nodeCount = useWorkStore((s) => s.rosNodes.length);
+  const rosOrWsConnected = rosStatus === "connected" || streamStatus === "connected";
+  return renderTabIcon(
+    rosOrWsConnected ? "ROS 2 & WebSocket (Connected)" : "ROS 2 & WebSocket Connections",
+    <Radio size={16} />,
+    rosOrWsConnected ? (rosStatus === "connected" ? nodeCount || 1 : 1) : undefined,
+  );
+});
+
+const TwinTabConnected = React.memo(function TwinTabConnected({
+  selectedId,
+  onSelectObject,
+  onScenario,
+  onAcknowledgeAlert,
+  onClearAlerts,
+}: {
+  selectedId: string | null;
+  onSelectObject: (id: string, additive?: boolean) => void;
+  onScenario: (s: TwinScenario) => void;
+  onAcknowledgeAlert: (alertId: string) => void;
+  onClearAlerts: () => void;
+}) {
+  const fleet = useWorkStore((s) => s.fleet);
+  const scenario = useWorkStore((s) => s.scenario);
+  const alerts = useWorkStore((s) => s.alerts);
+  return (
+    <TwinSidebarTab
+      fleet={fleet}
+      selectedId={selectedId}
+      scenario={scenario}
+      alerts={alerts}
+      onSelectAsset={onSelectObject}
+      onScenario={onScenario}
+      onAcknowledgeAlert={onAcknowledgeAlert}
+      onClearAlerts={onClearAlerts}
+    />
+  );
+});
+
+const RosTabConnected = React.memo(function RosTabConnected({
+  onRosModeChange,
+  onRosConnect,
+  onRosDisconnect,
+  onConnectStream,
+  onDisconnectStream,
+  onRosPublishTwist,
+  onRosSendGoal,
+  onRosResumePatrol,
+  onRosArmPreset,
+  onRosArmJointCmd,
+  onRosRefreshGraph,
+}: {
+  onRosModeChange: (m: RosConnectionMode) => void;
+  onRosConnect: () => void;
+  onRosDisconnect: () => void;
+  onConnectStream: (url: string) => void;
+  onDisconnectStream: () => void;
+  onRosPublishTwist: (robotId: string, linear: Vec3, angularZ: number) => void;
+  onRosSendGoal: (robotId: string, x: number, z: number) => void;
+  onRosResumePatrol: (robotId?: string) => void;
+  onRosArmPreset: (preset: "home" | "pick" | "place" | "auto") => void;
+  onRosArmJointCmd: (joints: Record<string, number>) => void;
+  onRosRefreshGraph: () => void;
+}) {
+  const rosStatus = useWorkStore((s) => s.rosStatus);
+  const rosMode = useWorkStore((s) => s.rosMode);
+  const rosUrl = useWorkStore((s) => s.rosUrl);
+  const setRosUrl = useWorkStore((s) => s.setRosUrl);
+  const streamStatus = useWorkStore((s) => s.streamStatus);
+  const streamUrl = useWorkStore((s) => s.streamUrl);
+  const setStreamUrl = useWorkStore((s) => s.setStreamUrl);
+  const rosDriveScene = useWorkStore((s) => s.rosDriveScene);
+  const setRosDriveScene = useWorkStore((s) => s.setRosDriveScene);
+  const rosShowLidar = useWorkStore((s) => s.rosShowLidar);
+  const setRosShowLidar = useWorkStore((s) => s.setRosShowLidar);
+  const rosGoalPick = useWorkStore((s) => s.rosGoalPick);
+  const setRosGoalPick = useWorkStore((s) => s.setRosGoalPick);
+  const rosTeleopKeys = useWorkStore((s) => s.rosTeleopKeys);
+  const setRosTeleopKeys = useWorkStore((s) => s.setRosTeleopKeys);
+  const rosSelectedRobot = useWorkStore((s) => s.rosSelectedRobot);
+  const setRosSelectedRobot = useWorkStore((s) => s.setRosSelectedRobot);
+  const rosNodes = useWorkStore((s) => s.rosNodes);
+  const rosTopics = useWorkStore((s) => s.rosTopics);
+  const rosLogs = useWorkStore((s) => s.rosLogs);
+
+  return (
+    <RosSidebarTab
+      status={rosStatus}
+      mode={rosMode}
+      url={rosUrl}
+      streamStatus={streamStatus}
+      streamUrl={streamUrl}
+      driveScene={rosDriveScene}
+      showLidar={rosShowLidar}
+      goalPickActive={rosGoalPick}
+      teleopKeys={rosTeleopKeys}
+      selectedRobot={rosSelectedRobot}
+      nodes={rosNodes}
+      topics={rosTopics}
+      logs={rosLogs}
+      onModeChange={onRosModeChange}
+      onUrlChange={setRosUrl}
+      onConnect={onRosConnect}
+      onDisconnect={onRosDisconnect}
+      onStreamUrlChange={setStreamUrl}
+      onConnectStream={onConnectStream}
+      onDisconnectStream={onDisconnectStream}
+      onToggleDriveScene={setRosDriveScene}
+      onToggleShowLidar={setRosShowLidar}
+      onToggleGoalPick={() => setRosGoalPick((g) => !g)}
+      onToggleTeleopKeys={setRosTeleopKeys}
+      onSelectRobot={setRosSelectedRobot}
+      onPublishTwist={onRosPublishTwist}
+      onSendGoal={onRosSendGoal}
+      onResumePatrol={onRosResumePatrol}
+      onArmPreset={onRosArmPreset}
+      onArmJointCmd={onRosArmJointCmd}
+      onRefreshGraph={onRosRefreshGraph}
+    />
+  );
+});
+
+export default React.memo(function WorkSidebar(p: Props) {
   const twinItem = {
     key: "twin",
-    label: renderTabIcon(
-      unackAlerts > 0 ? `Digital Twin (${unackAlerts} alert${unackAlerts === 1 ? "" : "s"})` : "Digital Twin",
-      <Activity size={16} />,
-      unackAlerts,
-    ),
+    label: <TwinTabBadge />,
     children: (
-      <TwinSidebarTab
-        fleet={p.fleet}
+      <TwinTabConnected
         selectedId={p.selectedId}
-        scenario={p.scenario}
-        alerts={p.alerts}
-        onSelectAsset={p.onSelectObject}
+        onSelectObject={p.onSelectObject}
         onScenario={p.onScenario}
         onAcknowledgeAlert={p.onAcknowledgeAlert}
         onClearAlerts={p.onClearAlerts}
@@ -208,47 +306,22 @@ export default function WorkSidebar(p: Props) {
     ),
   };
 
-  const rosOrWsConnected = p.rosStatus === "connected" || p.streamStatus === "connected";
   const rosItem = {
     key: "ros",
-    label: renderTabIcon(
-      rosOrWsConnected ? "ROS 2 & WebSocket (Connected)" : "ROS 2 & WebSocket Connections",
-      <Radio size={16} />,
-      rosOrWsConnected ? (p.rosStatus === "connected" ? p.rosNodes.length || 1 : 1) : undefined,
-    ),
+    label: <RosTabBadge />,
     children: (
-      <RosSidebarTab
-        status={p.rosStatus}
-        mode={p.rosMode}
-        url={p.rosUrl}
-        streamStatus={p.streamStatus}
-        streamUrl={p.streamUrl}
-        driveScene={p.rosDriveScene}
-        showLidar={p.rosShowLidar}
-        goalPickActive={p.rosGoalPick}
-        teleopKeys={p.rosTeleopKeys}
-        selectedRobot={p.rosSelectedRobot}
-        nodes={p.rosNodes}
-        topics={p.rosTopics}
-        logs={p.rosLogs}
-        onModeChange={p.onRosModeChange}
-        onUrlChange={p.onRosUrlChange}
-        onConnect={p.onRosConnect}
-        onDisconnect={p.onRosDisconnect}
-        onStreamUrlChange={p.onStreamUrlChange}
+      <RosTabConnected
+        onRosModeChange={p.onRosModeChange}
+        onRosConnect={p.onRosConnect}
+        onRosDisconnect={p.onRosDisconnect}
         onConnectStream={p.onConnectStream}
         onDisconnectStream={p.onDisconnectStream}
-        onToggleDriveScene={p.onToggleRosDriveScene}
-        onToggleShowLidar={p.onToggleRosShowLidar}
-        onToggleGoalPick={p.onToggleRosGoalPick}
-        onToggleTeleopKeys={p.onToggleRosTeleopKeys}
-        onSelectRobot={p.onRosSelectRobot}
-        onPublishTwist={p.onRosPublishTwist}
-        onSendGoal={p.onRosSendGoal}
-        onResumePatrol={p.onRosResumePatrol}
-        onArmPreset={p.onRosArmPreset}
-        onArmJointCmd={p.onRosArmJointCmd}
-        onRefreshGraph={p.onRosRefreshGraph}
+        onRosPublishTwist={p.onRosPublishTwist}
+        onRosSendGoal={p.onRosSendGoal}
+        onRosResumePatrol={p.onRosResumePatrol}
+        onRosArmPreset={p.onRosArmPreset}
+        onRosArmJointCmd={p.onRosArmJointCmd}
+        onRosRefreshGraph={p.onRosRefreshGraph}
       />
     ),
   };
@@ -258,7 +331,7 @@ export default function WorkSidebar(p: Props) {
     areasItem,
     { key: "tree", label: renderTabIcon("Scene Hierarchy", <FolderTree size={16} />), children: <HierarchyTab {...p} /> },
     { key: "scenes", label: renderTabIcon("Saved Scenes", <FolderOpen size={16} />), children: <ScenesTab {...p} /> },
-    { key: "view", label: renderTabIcon("View & Renderer", <SlidersHorizontal size={16} />), children: <ViewTab {...p} /> },
+    { key: "view", label: renderTabIcon("View & Renderer", <SlidersHorizontal size={16} />), children: <ViewTab prefs={p.prefs} onPrefs={p.onPrefs} /> },
   ];
 
   const items = p.workspaceMode === "twin" ? [twinItem, rosItem, ...authorItems] : [...authorItems, twinItem, rosItem];
@@ -266,12 +339,13 @@ export default function WorkSidebar(p: Props) {
   return (
     <Tabs
       className="work-side-tabs"
+      destroyInactiveTabPane
       activeKey={p.activeTab}
       onChange={p.onTabChange}
       items={items}
     />
   );
-}
+});
 
 // ------------------------------------------------------------------ models
 function ModelsTab(p: Props) {
@@ -795,7 +869,15 @@ function ScenesTab(p: Props) {
 }
 
 // ------------------------------------------------------------------ view / performance
-function ViewTab({ prefs, onPrefs, stats, backend }: Props) {
+const ViewTab = React.memo(function ViewTab({
+  prefs,
+  onPrefs,
+}: {
+  prefs: ViewPrefs;
+  onPrefs: (patch: Partial<ViewPrefs>) => void;
+}) {
+  const stats = useWorkStore((s) => s.stats);
+  const backend = useWorkStore((s) => s.backend);
   const [webgpuStatus, setWebgpuStatus] = useState<string>("checking…");
 
   useEffect(() => {
@@ -909,4 +991,4 @@ function ViewTab({ prefs, onPrefs, stats, backend }: Props) {
       ) : <div className="work-list-sub">Waiting for the first frames…</div>}
     </div>
   );
-}
+});

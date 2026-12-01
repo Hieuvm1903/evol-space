@@ -74,42 +74,21 @@ export function WorkPage() {
   const showAreasInAuthor = useWorkStore((s) => s.showAreasInAuthor);
   const setShowAreasInAuthor = useWorkStore((s) => s.setShowAreasInAuthor);
 
-  const stats = useWorkStore((s) => s.stats);
   const setStats = useWorkStore((s) => s.setStats);
-  const backend = useWorkStore((s) => s.backend);
   const setBackend = useWorkStore((s) => s.setBackend);
 
   const playing = useWorkStore((s) => s.playing);
-  const paused = useWorkStore((s) => s.paused);
-  const setPaused = useWorkStore((s) => s.setPaused);
   const timeScale = useWorkStore((s) => s.timeScale);
   const forced = useWorkStore((s) => s.forced);
   const epoch = useWorkStore((s) => s.epoch);
-  const logs = useWorkStore((s) => s.logs);
 
-  const streamStatus = useWorkStore((s) => s.streamStatus);
-  const streamUrl = useWorkStore((s) => s.streamUrl);
-  const setStreamUrl = useWorkStore((s) => s.setStreamUrl);
-  const setStreamStatus = useWorkStore((s) => s.setStreamStatus);
-  const rosStatus = useWorkStore((s) => s.rosStatus);
-  const rosMode = useWorkStore((s) => s.rosMode);
-  const rosUrl = useWorkStore((s) => s.rosUrl);
-  const setRosUrl = useWorkStore((s) => s.setRosUrl);
   const rosDriveScene = useWorkStore((s) => s.rosDriveScene);
-  const setRosDriveScene = useWorkStore((s) => s.setRosDriveScene);
   const rosShowLidar = useWorkStore((s) => s.rosShowLidar);
-  const setRosShowLidar = useWorkStore((s) => s.setRosShowLidar);
   const rosGoalPick = useWorkStore((s) => s.rosGoalPick);
   const setRosGoalPick = useWorkStore((s) => s.setRosGoalPick);
   const rosActiveGoal = useWorkStore((s) => s.rosActiveGoal);
   const setRosActiveGoal = useWorkStore((s) => s.setRosActiveGoal);
-  const rosTeleopKeys = useWorkStore((s) => s.rosTeleopKeys);
-  const setRosTeleopKeys = useWorkStore((s) => s.setRosTeleopKeys);
   const rosSelectedRobot = useWorkStore((s) => s.rosSelectedRobot);
-  const setRosSelectedRobot = useWorkStore((s) => s.setRosSelectedRobot);
-  const rosNodes = useWorkStore((s) => s.rosNodes);
-  const rosTopics = useWorkStore((s) => s.rosTopics);
-  const rosLogs = useWorkStore((s) => s.rosLogs);
 
   const ros = useRosConnection();
   const assetsHook = useWorkAssets({
@@ -119,10 +98,6 @@ export function WorkPage() {
   });
 
   const selected = selectedId ? assetsHook.byId.get(selectedId) ?? null : null;
-  const selectedTelemetry = useMemo(
-    () => (selectedId ? ros.allTelemetry.find((t) => t.id === selectedId) : undefined),
-    [selectedId, ros.allTelemetry],
-  );
 
   const handleSelect = useCallback(
     (id: string | null, additive = false) => {
@@ -138,20 +113,21 @@ export function WorkPage() {
 
   const handleModeChange = useCallback(
     (next: WorkspaceMode) => {
+      const store = useWorkStore.getState();
       setWorkspaceMode(next);
       if (next === "twin") {
         setSidebarTab("twin");
         setActiveTool("select");
-        if (!playing && objects.some((o) => Boolean(getEntityScript(o)?.trim()))) {
+        if (!store.playing && store.objects.some((o) => Boolean(getEntityScript(o)?.trim()))) {
           ros.play(assetsHook.worlds, assetsHook.staticIds);
         }
       } else {
         ros.handleReplaySeek(null);
         updateOverlays({ followSelected: false });
-        setSidebarTab(sidebarTab === "twin" ? "models" : sidebarTab);
+        setSidebarTab(store.sidebarTab === "twin" ? "models" : store.sidebarTab);
       }
     },
-    [setWorkspaceMode, setSidebarTab, setActiveTool, playing, objects, ros, assetsHook.worlds, assetsHook.staticIds, updateOverlays, sidebarTab],
+    [setWorkspaceMode, setSidebarTab, setActiveTool, ros, assetsHook.worlds, assetsHook.staticIds, updateOverlays],
   );
 
   const handleCameraPreset = useCallback(
@@ -162,6 +138,24 @@ export function WorkPage() {
     },
     [updateOverlays, setCameraPreset, bumpCameraPresetSeq],
   );
+
+  const handlePauseToggle = useCallback(() => {
+    const store = useWorkStore.getState();
+    if (store.replayIndex !== null) {
+      ros.handleReplaySeek(null);
+    } else {
+      const nextPaused = !store.paused;
+      store.setPaused(nextPaused);
+      if (ros.rosClient.getStatus() === "connected") {
+        ros.rosClient.setPaused(nextPaused).catch(() => {});
+      }
+    }
+  }, [ros]);
+
+  const handleAlertClick = useCallback(() => {
+    updateUi({ side: true });
+    setSidebarTab("twin");
+  }, [updateUi, setSidebarTab]);
 
   // Drag & drop from model palette
   const onDrop = (e: React.DragEvent) => {
@@ -239,9 +233,9 @@ export function WorkPage() {
     return () => window.removeEventListener("keydown", onKey);
   }, [assetsHook]);
 
+  const paused = useWorkStore((s) => s.paused);
   const showUi = ui.all;
-  const activeKpis = ros.replayIndex !== null && ros.replayFrames[ros.replayIndex] ? ros.replayFrames[ros.replayIndex].kpis : ros.kpis;
-  const backdrop = resolveCanvasBackdrop(prefs.canvasBg, themeId);
+  const backdrop = useMemo(() => resolveCanvasBackdrop(prefs.canvasBg, themeId), [prefs.canvasBg, themeId]);
 
   return (
     <div className="page work-page-shell">
@@ -303,33 +297,25 @@ export function WorkPage() {
                   onReparent={assetsHook.reparentObject}
                   prefs={prefs}
                   onPrefs={updatePrefs}
-                  stats={stats}
-                  backend={backend}
                   workspaceMode={workspaceMode}
                   activeTab={sidebarTab}
                   onTabChange={(k) => {
                     setSidebarTab(k);
                     if (k !== "areas") setDrawingArea(false);
                   }}
-                  fleet={ros.fleet}
-                  scenario={ros.scenario}
-                  alerts={ros.alerts}
-                  streamStatus={streamStatus}
-                  streamUrl={streamUrl}
                   onScenario={(s) => ros.handleScenario(s, assetsHook.worlds, assetsHook.staticIds)}
                   onAcknowledgeAlert={(id) => {
                     ros.twinEngine.acknowledgeAlert(id);
-                    ros.setAlerts(ros.twinEngine.getAlerts());
+                    useWorkStore.getState().setAlerts(ros.twinEngine.getAlerts());
                   }}
                   onClearAlerts={() => {
                     ros.twinEngine.clearAcknowledgedAlerts();
-                    ros.setAlerts(ros.twinEngine.getAlerts());
+                    useWorkStore.getState().setAlerts(ros.twinEngine.getAlerts());
                   }}
-                  onStreamUrlChange={setStreamUrl}
                   onConnectStream={(u) => ros.handleConnectStream(u, assetsHook.activeSet)}
                   onDisconnectStream={() => {
                     ros.twinEngine.disconnectStream();
-                    setStreamStatus("disconnected");
+                    useWorkStore.getState().setStreamStatus("disconnected");
                   }}
                   zones={zones}
                   selectedZoneId={selectedZoneId}
@@ -342,26 +328,9 @@ export function WorkPage() {
                   onUpdateZone={assetsHook.handleUpdateZone}
                   onDeleteZone={assetsHook.handleDeleteZone}
                   onResetZones={assetsHook.handleResetZones}
-                  rosStatus={rosStatus}
-                  rosMode={rosMode}
-                  rosUrl={rosUrl}
-                  rosDriveScene={rosDriveScene}
-                  rosShowLidar={rosShowLidar}
-                  rosGoalPick={rosGoalPick}
-                  rosTeleopKeys={rosTeleopKeys}
-                  rosSelectedRobot={rosSelectedRobot}
-                  rosNodes={rosNodes}
-                  rosTopics={rosTopics}
-                  rosLogs={rosLogs}
                   onRosModeChange={ros.handleRosModeChange}
-                  onRosUrlChange={setRosUrl}
                   onRosConnect={() => ros.handleRosConnect(assetsHook.activeSet)}
                   onRosDisconnect={ros.handleRosDisconnect}
-                  onToggleRosDriveScene={setRosDriveScene}
-                  onToggleRosShowLidar={setRosShowLidar}
-                  onToggleRosGoalPick={() => setRosGoalPick((g) => !g)}
-                  onToggleRosTeleopKeys={setRosTeleopKeys}
-                  onRosSelectRobot={setRosSelectedRobot}
                   onRosPublishTwist={(id, lin, wz) => ros.rosClient.publishTwist(id, lin, wz)}
                   onRosSendGoal={(id, x, z) => {
                     ros.rosClient.publishGoalPose(id, x, z);
@@ -429,7 +398,6 @@ export function WorkPage() {
             rosSelectedRobot={rosSelectedRobot}
             onPickRosGoal={ros.handlePickRosGoal}
             workspaceMode={workspaceMode}
-            telemetryList={ros.allTelemetry}
             zones={zones}
             selectedZoneId={selectedZoneId}
             interactiveZones={sidebarTab === "areas"}
@@ -470,28 +438,12 @@ export function WorkPage() {
                 activeSet={assetsHook.activeSet}
                 dirty={assetsHook.dirty}
                 userLoggedIn={!!user}
-                activeKpis={activeKpis}
-                replayIndex={ros.replayIndex}
-                replayFrames={ros.replayFrames}
                 onModeChange={handleModeChange}
                 onSave={assetsHook.save}
                 onPlay={() => ros.play(assetsHook.worlds, assetsHook.staticIds)}
                 onStop={ros.stop}
-                onPauseToggle={() => {
-                  if (ros.replayIndex !== null) {
-                    ros.handleReplaySeek(null);
-                  } else {
-                    const nextPaused = !paused;
-                    setPaused(nextPaused);
-                    if (ros.rosClient.getStatus() === "connected") {
-                      ros.rosClient.setPaused(nextPaused).catch(() => {});
-                    }
-                  }
-                }}
-                onAlertClick={() => {
-                  updateUi({ side: true });
-                  setSidebarTab("twin");
-                }}
+                onPauseToggle={handlePauseToggle}
+                onAlertClick={handleAlertClick}
                 onGroupSelection={assetsHook.groupSelection}
                 onDuplicateSelection={assetsHook.duplicateSelected}
                 onDeleteSelection={assetsHook.deleteSelection}
@@ -500,8 +452,6 @@ export function WorkPage() {
 
               {ui.telemetry && (
                 <TelemetryHud
-                  stats={stats}
-                  backend={backend}
                   expanded={ui.telemetryExpanded}
                   onToggleExpanded={() => updateUi({ telemetryExpanded: !ui.telemetryExpanded })}
                   onClose={() => updateUi({ telemetry: false })}
@@ -536,9 +486,8 @@ export function WorkPage() {
           )}
 
           {showUi && selected && workspaceMode === "twin" && (
-            <TwinInspectorPanel
+            <TwinInspectorConnected
               object={selected}
-              telemetry={selectedTelemetry}
               collapsed={!ui.inspector}
               onToggleCollapsed={() => updateUi({ inspector: !ui.inspector })}
               onOpacityChange={(op) => {
@@ -567,28 +516,17 @@ export function WorkPage() {
               overlays={overlays}
               onOverlays={updateOverlays}
               hasSelection={!!selected}
-              replayFrames={ros.replayFrames}
-              replayIndex={ros.replayIndex}
               onReplaySeek={ros.handleReplaySeek}
             />
           )}
 
-          {showUi && workspaceMode === "author" && (playing || logs.length > 0) && (
-            <div className={`work-log evol-glass-card${ui.log ? "" : " collapsed"}`}>
-              <div className="work-log-head" onClick={() => updateUi({ log: !ui.log })}>
-                <span>Simulation log {playing ? `· ${ros.runtime.entityCount} entities` : ""}</span>
-                {ui.log ? <ChevronsDown size={13} /> : <ChevronsUp size={13} />}
-              </div>
-              {ui.log && (
-                <div className="work-log-body">
-                  {logs.length === 0 ? (
-                    <div className="work-hint">No warnings. Scripts are running.</div>
-                  ) : (
-                    logs.slice(-12).map((l, i) => <div key={i}>{l}</div>)
-                  )}
-                </div>
-              )}
-            </div>
+          {showUi && workspaceMode === "author" && (
+            <SimulationLogConnected
+              playing={playing}
+              entityCount={ros.runtime.entityCount}
+              collapsed={!ui.log}
+              onToggle={() => updateUi({ log: !ui.log })}
+            />
           )}
 
           <div className="work-stage-toggles">
@@ -633,3 +571,43 @@ export function WorkPage() {
     </div>
   );
 }
+
+function TwinInspectorConnected({
+  object,
+  ...rest
+}: Omit<React.ComponentProps<typeof TwinInspectorPanel>, "telemetry">) {
+  const telemetry = useWorkStore((s) => s.allTelemetry.find((t) => t.id === object.id));
+  return <TwinInspectorPanel object={object} telemetry={telemetry} {...rest} />;
+}
+
+const SimulationLogConnected = React.memo(function SimulationLogConnected({
+  playing,
+  entityCount,
+  collapsed,
+  onToggle,
+}: {
+  playing: boolean;
+  entityCount: number;
+  collapsed: boolean;
+  onToggle: () => void;
+}) {
+  const logs = useWorkStore((s) => s.logs);
+  if (!playing && logs.length === 0) return null;
+  return (
+    <div className={`work-log evol-glass-card${collapsed ? " collapsed" : ""}`}>
+      <div className="work-log-head" onClick={onToggle}>
+        <span>Simulation log {playing ? `· ${entityCount} entities` : ""}</span>
+        {collapsed ? <ChevronsUp size={13} /> : <ChevronsDown size={13} />}
+      </div>
+      {!collapsed && (
+        <div className="work-log-body">
+          {logs.length === 0 ? (
+            <div className="work-hint">No warnings. Scripts are running.</div>
+          ) : (
+            logs.slice(-12).map((l, i) => <div key={i}>{l}</div>)
+          )}
+        </div>
+      )}
+    </div>
+  );
+});

@@ -1,16 +1,12 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef } from "react";
 import type * as THREE from "three";
 import { notify } from "../../../lib/notify";
 import { computeWorlds, effectiveStatic } from "../../../lib/sceneMath";
 import type {
-  AssetTelemetry,
-  FacilityKpis,
   FaultKind,
   ModelSetRow,
-  ReplayFrame,
   RosConnectionMode,
   SceneObjectData,
-  TwinAlert,
   TwinScenario,
   ZoneDef,
 } from "../../../lib/workTypes";
@@ -32,14 +28,6 @@ export function useRosConnection() {
   if (!rosRef.current) rosRef.current = new RosBridgeClient();
   const rosClient = rosRef.current;
 
-  const [kpis, setKpis] = useState<FacilityKpis>(() => twinEngine.getKpis());
-  const [fleet, setFleet] = useState<AssetTelemetry[]>([]);
-  const [allTelemetry, setAllTelemetry] = useState<AssetTelemetry[]>([]);
-  const [alerts, setAlerts] = useState<TwinAlert[]>([]);
-  const [replayFrames, setReplayFrames] = useState<ReplayFrame[]>([]);
-  const [replayIndex, setReplayIndex] = useState<number | null>(null);
-  const [scenario, setScenario] = useState<TwinScenario>("nominal");
-
   // Initialize default ROS WS URL once
   useEffect(() => {
     const store = useWorkStore.getState();
@@ -58,31 +46,90 @@ export function useRosConnection() {
     }
     const timer = setTimeout(() => {
       runtime.rebuildCostmap(objects, computeWorlds(objects));
-    }, 80);
+    }, 120);
     return () => clearTimeout(timer);
   }, [objects, runtime]);
 
-  // 4Hz HUD telemetry snapshot polling
+  // Change-aware 4Hz HUD telemetry snapshot polling (skips work when idle & unchanged)
   useEffect(() => {
-    const t = setInterval(() => {
+    let lastLogVersion = -1;
+    let lastRosKey = "";
+    let lastAlertKey = "";
+    let lastReplayKey = "";
+    let lastKpiKey = "";
+    let lastStreamStatus = "";
+    let lastRosStatus = "";
+    let settledIdle = false;
+
+    const syncSnapshot = () => {
       const store = useWorkStore.getState();
-      setKpis(twinEngine.getKpis());
-      setFleet(twinEngine.getFleetList());
-      setAllTelemetry(twinEngine.getAllTelemetry());
-      setAlerts(twinEngine.getAlerts());
-      setReplayFrames([...twinEngine.getReplayFrames()]);
-      setScenario(twinEngine.getScenario());
-      store.setStreamStatus(twinEngine.getStreamStatus());
-      store.setRosStatus(rosClient.getStatus());
-      store.setRosGraphSnapshot(
-        [...rosClient.nodes],
-        Array.from(rosClient.topics.values()),
-        [...rosClient.logs],
-      );
-      if (store.playing) {
+      const nextStream = twinEngine.getStreamStatus();
+      const nextRos = rosClient.getStatus();
+      const isIdle = !store.playing && nextStream === "disconnected" && nextRos === "disconnected";
+
+      if (isIdle && settledIdle && store.allTelemetry.length === twinEngine.getAllTelemetry().length) {
+        return;
+      }
+
+      if (nextStream !== lastStreamStatus) {
+        lastStreamStatus = nextStream;
+        store.setStreamStatus(nextStream);
+      }
+      if (nextRos !== lastRosStatus) {
+        lastRosStatus = nextRos;
+        store.setRosStatus(nextRos);
+      }
+
+      const rosKey = `${rosClient.nodes.length}:${rosClient.topics.size}:${rosClient.logs.length}:${rosClient.logs[rosClient.logs.length - 1]?.stamp ?? ""}`;
+      if (rosKey !== lastRosKey) {
+        lastRosKey = rosKey;
+        store.setRosGraphSnapshot(
+          [...rosClient.nodes],
+          Array.from(rosClient.topics.values()),
+          [...rosClient.logs],
+        );
+      }
+
+      const nextKpis = twinEngine.getKpis();
+      const kpiKey = `${nextKpis.throughputPerHr}|${nextKpis.activeRobots}|${nextKpis.totalRobots}|${nextKpis.avgUtilizationPct}|${nextKpis.totalPowerKw.toFixed(2)}|${nextKpis.activeAlerts}|${nextKpis.totalPickups}|${nextKpis.totalDeliveries}`;
+      if (kpiKey !== lastKpiKey) {
+        lastKpiKey = kpiKey;
+        store.setKpis(nextKpis);
+      }
+
+      const nextAlerts = twinEngine.getAlerts();
+      const alertKey = `${nextAlerts.length}:${nextAlerts[0]?.id ?? ""}:${nextAlerts.filter((a) => !a.acknowledged).length}`;
+      if (alertKey !== lastAlertKey) {
+        lastAlertKey = alertKey;
+        store.setAlerts(nextAlerts);
+      }
+
+      const rawReplay = twinEngine.getReplayFrames();
+      const replayKey = `${rawReplay.length}:${rawReplay[rawReplay.length - 1]?.timeSec ?? -1}`;
+      if (replayKey !== lastReplayKey) {
+        lastReplayKey = replayKey;
+        store.setReplayFrames([...rawReplay]);
+      }
+
+      const nextScenario = twinEngine.getScenario();
+      if (nextScenario !== store.scenario) {
+        store.setScenario(nextScenario);
+      }
+
+      if (!isIdle || store.allTelemetry.length !== twinEngine.getAllTelemetry().length) {
+        store.setFleet(twinEngine.getFleetList());
+        store.setAllTelemetry(twinEngine.getAllTelemetry());
+      }
+
+      if (store.playing && runtime.logVersion !== lastLogVersion) {
+        lastLogVersion = runtime.logVersion;
         store.setLogs([...runtime.logs]);
       }
-    }, 250);
+
+      settledIdle = isIdle;
+    };
+
+    const t = setInterval(syncSnapshot, 250);
     return () => clearInterval(t);
   }, [runtime, twinEngine, rosClient]);
 
@@ -100,7 +147,7 @@ export function useRosConnection() {
         store.setForced((cur) => (cur.has(id) ? cur : new Set(cur).add(id))),
       );
       store.setForced(new Set());
-      setReplayIndex(null);
+      store.setReplayIndex(null);
       store.bumpEpoch();
       store.setPlaying(true);
       store.setPaused(false);
@@ -119,7 +166,7 @@ export function useRosConnection() {
         store.setForced((cur) => (cur.has(id) ? cur : new Set(cur).add(id))),
       );
       store.setForced(new Set());
-      setReplayIndex(null);
+      store.setReplayIndex(null);
       store.bumpEpoch();
       store.setPlaying(true);
       store.setPaused(false);
@@ -139,8 +186,8 @@ export function useRosConnection() {
     }
     store.setPlaying(false);
     store.setPaused(false);
-    setReplayIndex(null);
-    setScenario("nominal");
+    store.setReplayIndex(null);
+    store.setScenario("nominal");
     store.setForced(new Set());
     store.bumpEpoch();
   }, [runtime, twinEngine, rosClient]);
@@ -149,14 +196,14 @@ export function useRosConnection() {
     (idx: number | null) => {
       const store = useWorkStore.getState();
       if (idx === null) {
-        setReplayIndex(null);
+        store.setReplayIndex(null);
         store.setPaused(false);
         return;
       }
       const frames = twinEngine.getReplayFrames();
       const frame = frames[idx];
       if (!frame) return;
-      setReplayIndex(idx);
+      store.setReplayIndex(idx);
       store.setPaused(true);
       runtime.applyReplayPoses(frame.entities);
     },
@@ -170,9 +217,9 @@ export function useRosConnection() {
         play(worlds, staticIds);
       }
       twinEngine.applyScenario(s, runtime);
-      setScenario(s);
-      setAlerts(twinEngine.getAlerts());
-      setFleet(twinEngine.getFleetList());
+      store.setScenario(s);
+      store.setAlerts(twinEngine.getAlerts());
+      store.setFleet(twinEngine.getFleetList());
     },
     [play, twinEngine, runtime],
   );
@@ -188,9 +235,9 @@ export function useRosConnection() {
           rosClient.sendFault(obj.label, mapped).catch(() => {});
         }
       }
-      setAlerts(twinEngine.getAlerts());
-      setFleet(twinEngine.getFleetList());
-      setAllTelemetry(twinEngine.getAllTelemetry());
+      store.setAlerts(twinEngine.getAlerts());
+      store.setFleet(twinEngine.getFleetList());
+      store.setAllTelemetry(twinEngine.getAllTelemetry());
     },
     [twinEngine, runtime, rosClient],
   );
@@ -203,17 +250,18 @@ export function useRosConnection() {
         const obj = store.objects.find((o) => o.id === id);
         if (obj) rosClient.sendFault(obj.label, "clear").catch(() => {});
       }
-      setAlerts(twinEngine.getAlerts());
-      setFleet(twinEngine.getFleetList());
-      setAllTelemetry(twinEngine.getAllTelemetry());
+      store.setAlerts(twinEngine.getAlerts());
+      store.setFleet(twinEngine.getFleetList());
+      store.setAllTelemetry(twinEngine.getAllTelemetry());
     },
     [twinEngine, runtime, rosClient],
   );
 
   const handleSpeedScale = useCallback(
     (id: string, scale: number) => {
+      const store = useWorkStore.getState();
       twinEngine.setSpeedScale(id, scale, runtime);
-      setAllTelemetry(twinEngine.getAllTelemetry());
+      store.setAllTelemetry(twinEngine.getAllTelemetry());
     },
     [twinEngine, runtime],
   );
@@ -345,14 +393,6 @@ export function useRosConnection() {
     runtime,
     twinEngine,
     rosClient,
-    kpis,
-    fleet,
-    allTelemetry,
-    alerts,
-    setAlerts,
-    replayFrames,
-    replayIndex,
-    scenario,
     disconnectStreams,
     startSimulation,
     play,

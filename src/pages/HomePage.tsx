@@ -94,6 +94,7 @@ function FeaturedMemoryCard() {
           <iframe
             src={embedSrc}
             title="EVOL Space memory"
+            loading="lazy"
             width={FB_EMBED_WIDTH}
             height={FB_EMBED_HEIGHT}
             style={{ border: "none", position: "absolute", top: 0, left: 0 }}

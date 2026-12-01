@@ -56,6 +56,19 @@ export default defineConfig({
       "three/examples/jsm/utils/SkeletonUtils.js",
     ],
   },
+  build: {
+    rollupOptions: {
+      output: {
+        manualChunks: {
+          "react-vendor": ["react", "react-dom", "react-router-dom", "zustand"],
+          "three-vendor": ["three", "@react-three/fiber", "@react-three/drei"],
+          "antd-vendor": ["antd", "@ant-design/icons"],
+          "leaflet-vendor": ["leaflet", "react-leaflet", "react-leaflet-cluster"],
+          "supabase-vendor": ["@supabase/supabase-js"],
+        },
+      },
+    },
+  },
   server: {
     port: 3000,
     host: "0.0.0.0",
